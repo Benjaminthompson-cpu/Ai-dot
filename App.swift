@@ -18,6 +18,7 @@ struct DotApp: App {
                 Web(address: "https://chatgpt.com/dots", desktop: true).tabItem { Label("My ChatGPT Dot", systemImage: "circle.circle") }
                 Web(address: "https://claude.ai").tabItem { Label("Claude", systemImage: "sparkle") }
             }
+            .modifier(FaceLock())
         } }
 }
 
@@ -90,6 +91,8 @@ struct ChatView: View {
     @State private var handsFree = false
     @State private var showIdeas = false
     @State private var showLook = false
+    @State private var showMemory = false
+    @AppStorage("faceLock") private var faceLock = false
     @AppStorage("welcomed") private var welcomed = false
     @State private var fresh: UUID?
     @State private var showChats = false
@@ -108,16 +111,7 @@ struct ChatView: View {
     @AppStorage("groqModel") private var groqModel = "openai/gpt-oss-20b"
     @AppStorage("routerModel") private var routerModel = "openrouter/free"
 
-    var body: some View {
-        NavigationStack {
-            GeometryReader { geo in
-                let wide = geo.size.width > 600
-                let layout = wide ? AnyLayout(HStackLayout()) : AnyLayout(VStackLayout())
-                layout {
-                DotFace(busy: busy, listening: ear.listening)
-                    .scaleEffect(wide ? 1.6 : 1)
-                    .frame(width: wide ? geo.size.width * 0.35 : nil)
-                VStack {
+    private var chatList: some View {
                 ScrollViewReader { proxy in
                     ScrollView {
                         ForEach(messages) { m in
@@ -134,6 +128,9 @@ struct ChatView: View {
                     .onTapGesture { typing = false }
                     .onChange(of: messages.count) { proxy.scrollTo(messages.last?.id, anchor: .bottom) }
                 }
+    }
+
+    @ViewBuilder private var controls: some View {
                 Picker("AI", selection: $engine) {
                     ForEach(["Auto", "Apple", "Groq", "OpenRouter"], id: \.self) { Text($0) }
                 }
@@ -159,9 +156,22 @@ struct ChatView: View {
                     Button("Send") { send() }.disabled(busy || input.isEmpty)
                 }
                 .padding()
+    }
+
+    private var screen: some View {
+            GeometryReader { geo in
+                let wide = geo.size.width > 600
+                let layout = wide ? AnyLayout(HStackLayout()) : AnyLayout(VStackLayout())
+                layout {
+                DotFace(busy: busy, listening: ear.listening)
+                    .scaleEffect(wide ? 1.6 : 1)
+                    .frame(width: wide ? geo.size.width * 0.35 : nil)
+                VStack {
+                    chatList
+                    controls
+                }
+                }
             }
-                }
-                }
             .background(Backdrop())
             .sensoryFeedback(.impact, trigger: messages.count)
             .sensoryFeedback(.start, trigger: ear.listening) { _, now in now }
@@ -179,6 +189,8 @@ struct ChatView: View {
                 Menu("More") {
                     Button("Ideas") { showIdeas = true }
                     Button("Personalise") { showLook = true }
+                    Button("Memory") { showMemory = true }
+                    Toggle("Face ID lock", isOn: $faceLock)
                     Button("Saved chats") { showChats = true }
                     Button("Translator") { handsFree = false; ear.stop(); showTranslator = true }
                     Button("Play a quiz") { play("Quiz me. Ask one general knowledge question at a time and mark my answer.") }
@@ -189,10 +201,20 @@ struct ChatView: View {
                     if !speak { voice.stopSpeaking(at: .immediate) }
                 }
             }
+    }
+
+    private var sheets: some View {
+        screen
             .sheet(isPresented: $showIdeas) { IdeasView() }
             .sheet(isPresented: $showLook) { PersonaliseView() }
+            .sheet(isPresented: $showMemory) { MemoryView() }
             .sheet(isPresented: $showChats) { ChatsView(messages: $messages) }
             .sheet(isPresented: $showTranslator) { TranslatorView() }
+    }
+
+    var body: some View {
+        NavigationStack {
+            sheets
             .onChange(of: photo) { readPhoto() }
             .onChange(of: ear.heard) { heardSomething() }
             .onDisappear { handsFree = false; ear.stop() }
@@ -234,6 +256,18 @@ struct ChatView: View {
             messages.append(Msg(mine: false, text: "Here's your catch-up:\n" + all, source: "Dot"))
             saved = (try? JSONEncoder().encode(messages)) ?? Data()
         }
+    }
+
+    func heardSomething() {
+        var words = ear.heard?.text ?? ""
+        if handsFree {
+            guard let wake = words.range(of: "hey " + dotName, options: .caseInsensitive) else { return }
+            words = String(words[wake.upperBound...])
+        }
+        words = words.trimmingCharacters(in: CharacterSet(charactersIn: " ,.!?"))
+        guard !words.isEmpty, !busy else { return }
+        input = words
+        send()
     }
 
     func readPhoto() {
@@ -285,6 +319,12 @@ struct ChatView: View {
         typing = false
         let asked = messages.last?.text ?? ""
         if quickTodo(asked) { return }
+        if let start = asked.range(of: "remember ", options: [.caseInsensitive, .anchored]) {
+            Memory.add(String(asked[start.upperBound...]))
+            messages.append(Msg(mine: false, text: "I'll remember that.", source: "Dot"))
+            saved = (try? JSONEncoder().encode(messages)) ?? Data()
+            return
+        }
         busy = true
         let extra = photoText
         photoText = ""
@@ -293,6 +333,7 @@ struct ChatView: View {
         Task {
             let found = await Lookup.find(asked)
             var prompt = system
+            prompt += "\nRemembered:\n" + Memory.all.suffix(30).joined(separator: "\n")
             if asked.localizedCaseInsensitiveContains("today") { prompt += "\nToday's calendar:\n" + (await Today.events()) }
             if !extra.isEmpty { prompt += "\nText from the user's photo:\n" + String(extra.prefix(3000)) }
             if let found { prompt += "\nUse this information from \(found.link):\n" + found.text }

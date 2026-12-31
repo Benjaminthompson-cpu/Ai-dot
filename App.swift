@@ -1,6 +1,8 @@
 import SwiftUI
 import FoundationModels
 import Security
+import AVFoundation
+import UserNotifications
 import WebKit
 
 @main
@@ -8,7 +10,9 @@ struct DotApp: App {
     var body: some Scene { WindowGroup {
             TabView {
                 ChatView().tabItem { Label("Dot", systemImage: "circle.fill") }
+                TodoView().tabItem { Label("To-dos", systemImage: "checklist") }
                 Web(address: "https://chatgpt.com").tabItem { Label("ChatGPT", systemImage: "bubble.left") }
+                Web(address: "https://chatgpt.com/dots", desktop: true).tabItem { Label("My ChatGPT Dot", systemImage: "circle.circle") }
                 Web(address: "https://claude.ai").tabItem { Label("Claude", systemImage: "sparkle") }
             }
         } }
@@ -78,6 +82,10 @@ struct ChatView: View {
     @State private var input = ""
     @State private var busy = false
     @State private var showSettings = false
+    @State private var voice = AVSpeechSynthesizer()
+    @AppStorage("speak") private var speak = false
+    @AppStorage("todos") private var todos = Data()
+    @AppStorage("lastCatchUp") private var lastCatchUp = ""
     @AppStorage("engine") private var engine = "Auto"
     @AppStorage("notes") private var notes = ""
     @AppStorage("chat") private var saved = Data()
@@ -119,10 +127,32 @@ struct ChatView: View {
             .toolbar {
                 Button("New chat") { messages = []; saved = Data() }.disabled(busy)
                 Button("Settings") { showSettings = true }
+                Button(speak ? "Voice on" : "Voice off") {
+                    speak.toggle()
+                    if !speak { voice.stopSpeaking(at: .immediate) }
+                }
             }
             .sheet(isPresented: $showSettings) { SettingsView() }
-            .onAppear { messages = (try? JSONDecoder().decode([Msg].self, from: saved)) ?? [] }
+            .onAppear { messages = (try? JSONDecoder().decode([Msg].self, from: saved)) ?? []; catchUp() }
         }
+    }
+
+    func openTodos() -> String {
+        let list = (try? JSONDecoder().decode([Todo].self, from: todos)) ?? []
+        return list.map { item in
+            if let due = item.due { return "• \(item.title) (\(due.formatted(date: .abbreviated, time: .shortened)))" }
+            return "• \(item.title)"
+        }.joined(separator: "\n")
+    }
+
+    // Once a day, the dot lists what is still to do
+    func catchUp() {
+        let today = Date.now.formatted(date: .numeric, time: .omitted)
+        let list = openTodos()
+        guard today != lastCatchUp, !list.isEmpty else { return }
+        lastCatchUp = today
+        messages.append(Msg(mine: false, text: "Here's your catch-up:\n" + list, source: "Dot"))
+        saved = (try? JSONEncoder().encode(messages)) ?? Data()
     }
 
     func send() {
@@ -130,7 +160,7 @@ struct ChatView: View {
         input = ""
         busy = true
         let history = messages
-        let system = "You are Dot, a helpful assistant. About the user: \(notes)"
+        let system = "You are Dot, a helpful assistant. About the user: \(notes)\nTheir to-do list:\n\(openTodos())"
         Task {
             var reply = Msg(mine: false, text: "No AI could answer. Check your keys and connection.")
             var errors: [String] = []
@@ -155,6 +185,7 @@ struct ChatView: View {
             }
             if reply.source == nil { reply = Msg(mine: false, text: errors.joined(separator: "\n")) }
             messages.append(reply)
+            if speak && reply.source != nil { voice.speak(AVSpeechUtterance(string: reply.text)) }
             saved = (try? JSONEncoder().encode(messages)) ?? Data()
             busy = false
         }
@@ -199,8 +230,11 @@ struct SettingsView: View {
 
 struct Web: UIViewRepresentable {
     let address: String
+    var desktop = false
     func makeUIView(context: Context) -> WKWebView {
-        let view = WKWebView()
+        let setup = WKWebViewConfiguration()
+        if desktop { setup.defaultWebpagePreferences.preferredContentMode = .desktop }
+        let view = WKWebView(frame: .zero, configuration: setup)
         view.allowsBackForwardNavigationGestures = true
         view.load(URLRequest(url: URL(string: address)!))
         return view
@@ -250,6 +284,68 @@ struct DotFace: View {
                 try? await Task.sleep(for: .seconds(0.8))
                 withAnimation(.bouncy) { poked = false }
             }
+        }
+    }
+}
+
+struct Todo: Identifiable, Codable {
+    var id = UUID()
+    let title: String
+    var due: Date? = nil
+}
+
+struct TodoView: View {
+    @AppStorage("todos") private var saved = Data()
+    @State private var title = ""
+    @State private var remind = false
+    @State private var due = Date.now.addingTimeInterval(3600)
+
+    var items: [Todo] { (try? JSONDecoder().decode([Todo].self, from: saved)) ?? [] }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("New to-do") {
+                    TextField("What needs doing?", text: $title)
+                    Toggle("Remind me", isOn: $remind)
+                    if remind { DatePicker("When", selection: $due, in: Date.now...) }
+                    Button("Add") { add() }.disabled(title.isEmpty)
+                }
+                Section("To do (swipe to finish)") {
+                    ForEach(items) { item in
+                        VStack(alignment: .leading) {
+                            Text(item.title)
+                            if let d = item.due { Text(d, format: .dateTime).font(.caption).foregroundStyle(.secondary) }
+                        }
+                    }
+                    .onDelete { offsets in
+                        var list = items
+                        let ids = offsets.map { list[$0].id.uuidString }
+                        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ids)
+                        list.remove(atOffsets: offsets)
+                        saved = (try? JSONEncoder().encode(list)) ?? Data()
+                    }
+                }
+            }
+            .navigationTitle("To-dos")
+        }
+    }
+
+    func add() {
+        let item = Todo(title: title, due: remind ? due : nil)
+        saved = (try? JSONEncoder().encode(items + [item])) ?? Data()
+        title = ""
+        guard let date = item.due else { return }
+        Task {
+            let center = UNUserNotificationCenter.current()
+            guard (try? await center.requestAuthorization(options: [.alert, .sound])) == true else { return }
+            let content = UNMutableNotificationContent()
+            content.title = "Dot reminder"
+            content.body = item.title
+            content.sound = .default
+            let parts = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: date)
+            let trigger = UNCalendarNotificationTrigger(dateMatching: parts, repeats: false)
+            try? await center.add(UNNotificationRequest(identifier: item.id.uuidString, content: content, trigger: trigger))
         }
     }
 }

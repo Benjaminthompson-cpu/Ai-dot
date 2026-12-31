@@ -92,6 +92,9 @@ struct ChatView: View {
     @State private var showIdeas = false
     @State private var showLook = false
     @State private var showMemory = false
+    @AppStorage("useCalendar") private var useCalendar = false
+    @State private var showLive = false
+    @AppStorage("parallel") private var parallel = false
     @AppStorage("faceLock") private var faceLock = false
     @AppStorage("welcomed") private var welcomed = false
     @State private var fresh: UUID?
@@ -133,6 +136,13 @@ struct ChatView: View {
     @ViewBuilder private var controls: some View {
                 Picker("AI", selection: $engine) {
                     ForEach(["Auto", "Apple", "Groq", "OpenRouter"], id: \.self) { Text($0) }
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal)
+                .disabled(parallel)
+                Picker("Run", selection: $parallel) {
+                    Text("Single").tag(false)
+                    Text("Parallel").tag(true)
                 }
                 .pickerStyle(.segmented)
                 .padding(.horizontal)
@@ -191,6 +201,8 @@ struct ChatView: View {
                     Button("Ideas") { showIdeas = true }
                     Button("Personalise") { showLook = true }
                     Button("Memory") { showMemory = true }
+                    Toggle("Use my calendar", isOn: $useCalendar)
+                    Button("Live conversation") { handsFree = false; ear.stop(); voice.stopSpeaking(at: .immediate); showLive = true }
                     Toggle("Face ID lock", isOn: $faceLock)
                     Button("Saved chats") { showChats = true }
                     Button("Translator") { handsFree = false; ear.stop(); showTranslator = true }
@@ -210,6 +222,7 @@ struct ChatView: View {
             .sheet(isPresented: $showIdeas) { IdeasView() }
             .sheet(isPresented: $showLook) { PersonaliseView() }
             .sheet(isPresented: $showMemory) { MemoryView() }
+            .fullScreenCover(isPresented: $showLive) { LiveView() }
             .sheet(isPresented: $showChats) { ChatsView(messages: $messages) }
             .sheet(isPresented: $showTranslator) { TranslatorView() }
     }
@@ -231,7 +244,7 @@ struct ChatView: View {
                 // In hands-free mode, start listening again once the dot is quiet
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(0.7))
-                    if handsFree && !showTranslator && !ear.listening && !busy && !voice.isSpeaking { ear.start() }
+                    if handsFree && !showLive && !showTranslator && !ear.listening && !busy && !voice.isSpeaking { ear.start() }
                 }
             }
             .sheet(isPresented: $showSettings) { SettingsView() }
@@ -339,6 +352,16 @@ struct ChatView: View {
             if asked.localizedCaseInsensitiveContains("today") { prompt += "\nToday's calendar:\n" + (await Today.events()) }
             if !extra.isEmpty { prompt += "\nText from the user's photo:\n" + String(extra.prefix(3000)) }
             if let found { prompt += "\nUse this information from \(found.link):\n" + found.text }
+            if parallel {
+                let replies = await AI.askAll(system: prompt, history: history)
+                messages.append(contentsOf: replies)
+                if speak, let first = replies.first(where: { !($0.source ?? "").hasSuffix("(failed)") }) {
+                    voice.speak(Look.utterance(first.text))
+                }
+                saved = (try? JSONEncoder().encode(messages)) ?? Data()
+                busy = false
+                return
+            }
             var reply = Msg(mine: false, text: "No AI could answer. Check your keys and connection.")
             var errors: [String] = []
             for name in engine == "Auto" ? ["Groq", "OpenRouter", "Apple"] : [engine] {

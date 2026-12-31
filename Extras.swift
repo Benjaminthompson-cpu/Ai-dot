@@ -95,6 +95,7 @@ struct ChatsView: View {
 
 enum Today {
     static func events() async -> String {
+        guard UserDefaults.standard.bool(forKey: "useCalendar") else { return "" }
         let store = EKEventStore()
         guard (try? await store.requestFullAccessToEvents()) == true else { return "" }
         let start = Calendar.current.startOfDay(for: .now)

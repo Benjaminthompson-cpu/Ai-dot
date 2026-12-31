@@ -1,6 +1,7 @@
 import SwiftUI
 import FoundationModels
 import Security
+import Speech
 import AVFoundation
 import UserNotifications
 import WebKit
@@ -82,6 +83,9 @@ struct ChatView: View {
     @State private var input = ""
     @State private var busy = false
     @State private var showSettings = false
+    @FocusState private var typing: Bool
+    @StateObject private var ear = Listener()
+    @State private var handsFree = false
     @State private var voice = AVSpeechSynthesizer()
     @AppStorage("speak") private var speak = false
     @AppStorage("todos") private var todos = Data()
@@ -111,6 +115,8 @@ struct ChatView: View {
                             .id(m.id)
                         }
                     }
+                    .scrollDismissesKeyboard(.immediately)
+                    .onTapGesture { typing = false }
                     .onChange(of: messages.count) { proxy.scrollTo(messages.last?.id, anchor: .bottom) }
                 }
                 Picker("AI", selection: $engine) {
@@ -118,18 +124,44 @@ struct ChatView: View {
                 }
                 .pickerStyle(.segmented)
                 .padding(.horizontal)
+                Toggle("Listen for \"Hey Dot\"", isOn: $handsFree)
+                    .padding(.horizontal)
+                    .onChange(of: handsFree) { if handsFree { speak = true } else { ear.stop() } }
+                if ear.listening { Text(ear.partial.isEmpty ? "Listening…" : ear.partial).font(.caption) }
+                if !ear.problem.isEmpty { Text(ear.problem).font(.caption).foregroundStyle(.red) }
                 HStack {
-                    TextField("Ask your dot", text: $input, axis: .vertical).textFieldStyle(.roundedBorder)
+                    Button {
+                        if ear.listening { ear.finish() } else {
+                            voice.stopSpeaking(at: .immediate)
+                            speak = true
+                            ear.start()
+                        }
+                    } label: { Image(systemName: ear.listening ? "stop.circle.fill" : "mic.fill").font(.title2) }
+                    .disabled(busy || handsFree)
+                    TextField("Ask your dot", text: $input, axis: .vertical).textFieldStyle(.roundedBorder).focused($typing)
                     Button("Send") { send() }.disabled(busy || input.isEmpty)
                 }
                 .padding()
             }
             .toolbar {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Done") { UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) }
+                }
                 Button("New chat") { messages = []; saved = Data() }.disabled(busy)
                 Button("Settings") { showSettings = true }
                 Button(speak ? "Voice on" : "Voice off") {
                     speak.toggle()
                     if !speak { voice.stopSpeaking(at: .immediate) }
+                }
+            }
+            .onChange(of: ear.heard) { heardSomething() }
+            .onDisappear { handsFree = false; ear.stop() }
+            .task {
+                // In hands-free mode, start listening again once the dot is quiet
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(0.7))
+                    if handsFree && !ear.listening && !busy && !voice.isSpeaking { ear.start() }
                 }
             }
             .sheet(isPresented: $showSettings) { SettingsView() }
@@ -155,9 +187,22 @@ struct ChatView: View {
         saved = (try? JSONEncoder().encode(messages)) ?? Data()
     }
 
+    func heardSomething() {
+        var words = ear.heard?.text ?? ""
+        if handsFree {
+            guard let wake = words.range(of: "hey dot", options: .caseInsensitive) else { return }
+            words = String(words[wake.upperBound...])
+        }
+        words = words.trimmingCharacters(in: CharacterSet(charactersIn: " ,.!?"))
+        guard !words.isEmpty, !busy else { return }
+        input = words
+        send()
+    }
+
     func send() {
         messages.append(Msg(mine: true, text: input))
         input = ""
+        typing = false
         busy = true
         let history = messages
         let system = "You are Dot, a helpful assistant. About the user: \(notes)\nTheir to-do list:\n\(openTodos())"
@@ -217,6 +262,7 @@ struct SettingsView: View {
                     TextField("About you", text: $notes, axis: .vertical)
                 }
             }
+            .scrollDismissesKeyboard(.immediately)
             .toolbar {
                 Button("Done") {
                     Keys.save("Groq", groq)
@@ -328,6 +374,13 @@ struct TodoView: View {
                 }
             }
             .navigationTitle("To-dos")
+            .scrollDismissesKeyboard(.immediately)
+            .toolbar {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Done") { UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) }
+                }
+            }
         }
     }
 
@@ -335,6 +388,7 @@ struct TodoView: View {
         let item = Todo(title: title, due: remind ? due : nil)
         saved = (try? JSONEncoder().encode(items + [item])) ?? Data()
         title = ""
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         guard let date = item.due else { return }
         Task {
             let center = UNUserNotificationCenter.current()
@@ -347,5 +401,97 @@ struct TodoView: View {
             let trigger = UNCalendarNotificationTrigger(dateMatching: parts, repeats: false)
             try? await center.add(UNNotificationRequest(identifier: item.id.uuidString, content: content, trigger: trigger))
         }
+    }
+}
+
+struct Heard: Equatable {
+    let id = UUID()
+    let text: String
+}
+
+// Turns speech into text. A short pause ends the sentence.
+final class Listener: ObservableObject {
+    @Published var listening = false
+    @Published var partial = ""
+    @Published var heard: Heard?
+    @Published var problem = ""
+
+    private let engine = AVAudioEngine()
+    private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-GB"))
+    private var request: SFSpeechAudioBufferRecognitionRequest?
+    private var task: SFSpeechRecognitionTask?
+    private var pause: Timer?
+    private var session = 0
+
+    func start() {
+        guard !listening else { return }
+        listening = true
+        session += 1
+        let mine = session
+        SFSpeechRecognizer.requestAuthorization { status in
+            AVAudioApplication.requestRecordPermission { allowed in
+                DispatchQueue.main.async {
+                    guard mine == self.session else { return }
+                    if status == .authorized && allowed { self.record(mine) } else {
+                        self.problem = "Allow Microphone and Speech Recognition for Dot in Settings"
+                        self.listening = false
+                    }
+                }
+            }
+        }
+    }
+
+    private func record(_ mine: Int) {
+        do {
+            let audio = AVAudioSession.sharedInstance()
+            try audio.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothHFP])
+            try audio.setActive(true)
+            let request = SFSpeechAudioBufferRecognitionRequest()
+            self.request = request
+            let input = engine.inputNode
+            input.removeTap(onBus: 0)
+            input.installTap(onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0)) { buffer, _ in
+                request.append(buffer)
+            }
+            engine.prepare()
+            try engine.start()
+            problem = ""
+            task = recognizer?.recognitionTask(with: request) { result, error in
+                DispatchQueue.main.async {
+                    guard mine == self.session else { return }
+                    if let result {
+                        self.partial = result.bestTranscription.formattedString
+                        self.pause?.invalidate()
+                        self.pause = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: false) { _ in self.finish() }
+                        if result.isFinal { self.finish() }
+                    } else if error != nil {
+                        self.finish()
+                    }
+                }
+            }
+            if task == nil { stop() }
+        } catch {
+            problem = "Microphone could not start"
+            stop()
+        }
+    }
+
+    func finish() {
+        let text = partial
+        stop()
+        if !text.isEmpty { heard = Heard(text: text) }
+    }
+
+    func stop() {
+        session += 1
+        pause?.invalidate()
+        engine.stop()
+        engine.inputNode.removeTap(onBus: 0)
+        request?.endAudio()
+        task?.cancel()
+        task = nil
+        request = nil
+        partial = ""
+        listening = false
     }
 }

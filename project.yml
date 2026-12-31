@@ -10,5 +10,7 @@ targets:
       properties:
         UILaunchScreen: {}
         CFBundleDisplayName: Dot
+        NSMicrophoneUsageDescription: Dot uses the microphone so you can talk to it.
+        NSSpeechRecognitionUsageDescription: Dot turns your speech into text.
     settings:
       PRODUCT_BUNDLE_IDENTIFIER: com.example.mydot

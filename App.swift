@@ -87,12 +87,7 @@ struct ChatView: View {
     var body: some View {
         NavigationStack {
             VStack {
-                Circle()
-                    .fill(.linearGradient(colors: [.blue, .purple], startPoint: .top, endPoint: .bottom))
-                    .frame(width: 60, height: 60)
-                    .scaleEffect(busy ? 1.25 : 1)
-                    .animation(busy ? .easeInOut(duration: 0.6).repeatForever() : .default, value: busy)
-                    .padding()
+                DotFace(busy: busy)
                 ScrollViewReader { proxy in
                     ScrollView {
                         ForEach(messages) { m in
@@ -211,4 +206,50 @@ struct Web: UIViewRepresentable {
         return view
     }
     func updateUIView(_ view: WKWebView, context: Context) {}
+}
+
+struct DotFace: View {
+    let busy: Bool
+    @State private var poked = false
+
+    var body: some View {
+        TimelineView(.animation) { context in
+            let t = context.date.timeIntervalSinceReferenceDate
+            let blink = t.truncatingRemainder(dividingBy: 3.5) < 0.15
+            let bob = sin(t * (busy ? 8 : 2)) * (busy ? 6 : 4)
+            let look = busy ? sin(t * 4) * 5 : sin(t * 0.7) * 2
+            ZStack {
+                Circle().fill(.linearGradient(colors: [.blue, .purple], startPoint: .top, endPoint: .bottom))
+                VStack(spacing: 8) {
+                    HStack(spacing: 18) {
+                        ForEach(0..<2, id: \.self) { _ in
+                            Capsule().fill(.white).frame(width: 11, height: blink ? 3 : 17)
+                        }
+                    }
+                    .offset(x: look)
+                    if busy {
+                        Ellipse().fill(.white).frame(width: 14, height: 5 + abs(sin(t * 10)) * 11)
+                    } else {
+                        Circle()
+                            .trim(from: 0.05, to: 0.45)
+                            .stroke(.white, style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                            .frame(width: poked ? 40 : 28, height: poked ? 40 : 28)
+                            .offset(y: -8)
+                            .frame(height: 16)
+                    }
+                }
+            }
+            .frame(width: 90, height: 90)
+            .scaleEffect(poked ? 1.2 : 1)
+            .offset(y: bob)
+        }
+        .frame(height: 115)
+        .onTapGesture {
+            withAnimation(.bouncy) { poked = true }
+            Task {
+                try? await Task.sleep(for: .seconds(0.8))
+                withAnimation(.bouncy) { poked = false }
+            }
+        }
+    }
 }

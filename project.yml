@@ -4,7 +4,7 @@ targets:
     type: application
     platform: iOS
     deploymentTarget: "26.0"
-    sources: [App.swift, Extras.swift, Polish.swift, "AppIcon60x60@3x.png"]
+    sources: [App.swift, Extras.swift, Polish.swift, Private.swift, "AppIcon60x60@3x.png"]
     info:
       path: Info.plist
       properties:
@@ -13,6 +13,7 @@ targets:
           CFBundlePrimaryIcon:
             CFBundleIconFiles: [AppIcon60x60]
         CFBundleDisplayName: Dot
+        NSFaceIDUsageDescription: Dot uses Face ID to keep your chats private.
         NSCalendarsFullAccessUsageDescription: Dot reads your events for your daily catch-up.
         NSMicrophoneUsageDescription: Dot uses the microphone so you can talk to it.
         NSSpeechRecognitionUsageDescription: Dot turns your speech into text.

@@ -184,6 +184,7 @@ struct ChatView: View {
                     Spacer()
                     Button("Done") { UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) }
                 }
+                ToolbarItemGroup(placement: .topBarTrailing) {
                 Button("New chat") { messages = []; saved = Data() }.disabled(busy)
                 Button("Settings") { showSettings = true }
                 Menu("More") {
@@ -199,6 +200,7 @@ struct ChatView: View {
                 Button(speak ? "Voice on" : "Voice off") {
                     speak.toggle()
                     if !speak { voice.stopSpeaking(at: .immediate) }
+                }
                 }
             }
     }

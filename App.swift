@@ -1,0 +1,214 @@
+import SwiftUI
+import FoundationModels
+import Security
+import WebKit
+
+@main
+struct DotApp: App {
+    var body: some Scene { WindowGroup {
+            TabView {
+                ChatView().tabItem { Label("Dot", systemImage: "circle.fill") }
+                Web(address: "https://chatgpt.com").tabItem { Label("ChatGPT", systemImage: "bubble.left") }
+                Web(address: "https://claude.ai").tabItem { Label("Claude", systemImage: "sparkle") }
+            }
+        } }
+}
+
+struct Msg: Identifiable, Codable {
+    var id = UUID()
+    let mine: Bool
+    let text: String
+    var source: String? = nil
+}
+
+enum Keys {
+    static func query(_ name: String) -> [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword, kSecAttrAccount as String: name]
+    }
+    static func save(_ name: String, _ value: String) {
+        SecItemDelete(query(name) as CFDictionary)
+        var q = query(name)
+        q[kSecValueData as String] = Data(value.trimmingCharacters(in: .whitespacesAndNewlines).utf8)
+        SecItemAdd(q as CFDictionary, nil)
+    }
+    static func load(_ name: String) -> String {
+        var q = query(name)
+        q[kSecReturnData as String] = true
+        var out: AnyObject?
+        SecItemCopyMatching(q as CFDictionary, &out)
+        return (out as? Data).flatMap { String(data: $0, encoding: .utf8) } ?? ""
+    }
+}
+
+struct Failure: LocalizedError {
+    let errorDescription: String?
+}
+
+enum AI {
+    static func online(url: String, key: String, model: String, system: String, history: [Msg]) async throws -> String {
+        var messages = [["role": "system", "content": system]]
+        messages += history.suffix(12).map { ["role": $0.mine ? "user" : "assistant", "content": $0.text] }
+        var request = URLRequest(url: URL(string: url)!)
+        request.httpMethod = "POST"
+        request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: ["model": model, "messages": messages])
+        let (data, response) = try await URLSession.shared.data(for: request)
+        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+        let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        let choice = (json?["choices"] as? [[String: Any]])?.first
+        guard code == 200, let text = (choice?["message"] as? [String: Any])?["content"] as? String else {
+            throw Failure(errorDescription: "Error \(code)")
+        }
+        return text
+    }
+
+    static func onDevice(system: String, history: [Msg]) async throws -> String {
+        guard case .available = SystemLanguageModel.default.availability else {
+            throw Failure(errorDescription: "Turn on Apple Intelligence in Settings")
+        }
+        let talk = history.suffix(6).map { ($0.mine ? "User: " : "Dot: ") + $0.text }.joined(separator: "\n")
+        let session = LanguageModelSession(instructions: system)
+        return try await session.respond(to: talk).content
+    }
+}
+
+struct ChatView: View {
+    @State private var messages: [Msg] = []
+    @State private var input = ""
+    @State private var busy = false
+    @State private var showSettings = false
+    @AppStorage("engine") private var engine = "Auto"
+    @AppStorage("notes") private var notes = ""
+    @AppStorage("chat") private var saved = Data()
+    @AppStorage("groqModel") private var groqModel = "openai/gpt-oss-20b"
+    @AppStorage("routerModel") private var routerModel = "openrouter/free"
+
+    var body: some View {
+        NavigationStack {
+            VStack {
+                Circle()
+                    .fill(.linearGradient(colors: [.blue, .purple], startPoint: .top, endPoint: .bottom))
+                    .frame(width: 60, height: 60)
+                    .scaleEffect(busy ? 1.25 : 1)
+                    .animation(busy ? .easeInOut(duration: 0.6).repeatForever() : .default, value: busy)
+                    .padding()
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        ForEach(messages) { m in
+                            VStack(alignment: m.mine ? .trailing : .leading) {
+                                Text(m.text)
+                                    .textSelection(.enabled)
+                                    .padding(10)
+                                    .background(m.mine ? Color.blue.opacity(0.2) : Color.gray.opacity(0.2), in: .rect(cornerRadius: 14))
+                                if let s = m.source { Text(s).font(.caption2).foregroundStyle(.secondary) }
+                            }
+                            .frame(maxWidth: .infinity, alignment: m.mine ? .trailing : .leading)
+                            .padding(.horizontal)
+                            .id(m.id)
+                        }
+                    }
+                    .onChange(of: messages.count) { proxy.scrollTo(messages.last?.id, anchor: .bottom) }
+                }
+                Picker("AI", selection: $engine) {
+                    ForEach(["Auto", "Apple", "Groq", "OpenRouter"], id: \.self) { Text($0) }
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal)
+                HStack {
+                    TextField("Ask your dot", text: $input, axis: .vertical).textFieldStyle(.roundedBorder)
+                    Button("Send") { send() }.disabled(busy || input.isEmpty)
+                }
+                .padding()
+            }
+            .toolbar {
+                Button("New chat") { messages = []; saved = Data() }.disabled(busy)
+                Button("Settings") { showSettings = true }
+            }
+            .sheet(isPresented: $showSettings) { SettingsView() }
+            .onAppear { messages = (try? JSONDecoder().decode([Msg].self, from: saved)) ?? [] }
+        }
+    }
+
+    func send() {
+        messages.append(Msg(mine: true, text: input))
+        input = ""
+        busy = true
+        let history = messages
+        let system = "You are Dot, a helpful assistant. About the user: \(notes)"
+        Task {
+            var reply = Msg(mine: false, text: "No AI could answer. Check your keys and connection.")
+            var errors: [String] = []
+            for name in engine == "Auto" ? ["Groq", "OpenRouter", "Apple"] : [engine] {
+                do {
+                    let text: String
+                    if name == "Apple" {
+                        text = try await AI.onDevice(system: system, history: history)
+                    } else {
+                        let groq = name == "Groq"
+                        let key = Keys.load(name)
+                        if key.isEmpty { throw Failure(errorDescription: "No key in Settings") }
+                        text = try await AI.online(
+                            url: groq ? "https://api.groq.com/openai/v1/chat/completions" : "https://openrouter.ai/api/v1/chat/completions",
+                            key: key, model: groq ? groqModel : routerModel, system: system, history: history)
+                    }
+                    reply = Msg(mine: false, text: text, source: name)
+                    break
+                } catch {
+                    errors.append("\(name): \(error.localizedDescription)")
+                }
+            }
+            if reply.source == nil { reply = Msg(mine: false, text: errors.joined(separator: "\n")) }
+            messages.append(reply)
+            saved = (try? JSONEncoder().encode(messages)) ?? Data()
+            busy = false
+        }
+    }
+}
+
+struct SettingsView: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var groq = Keys.load("Groq")
+    @State private var router = Keys.load("OpenRouter")
+    @AppStorage("notes") private var notes = ""
+    @AppStorage("groqModel") private var groqModel = "openai/gpt-oss-20b"
+    @AppStorage("routerModel") private var routerModel = "openrouter/free"
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Free API keys") {
+                    SecureField("Groq key", text: $groq)
+                    SecureField("OpenRouter key", text: $router)
+                }
+                Section("Models") {
+                    TextField("Groq model", text: $groqModel)
+                    TextField("OpenRouter model", text: $routerModel)
+                }
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+                Section("What Dot should remember") {
+                    TextField("About you", text: $notes, axis: .vertical)
+                }
+            }
+            .toolbar {
+                Button("Done") {
+                    Keys.save("Groq", groq)
+                    Keys.save("OpenRouter", router)
+                    dismiss()
+                }
+            }
+        }
+    }
+}
+
+struct Web: UIViewRepresentable {
+    let address: String
+    func makeUIView(context: Context) -> WKWebView {
+        let view = WKWebView()
+        view.allowsBackForwardNavigationGestures = true
+        view.load(URLRequest(url: URL(string: address)!))
+        return view
+    }
+    func updateUIView(_ view: WKWebView, context: Context) {}
+}

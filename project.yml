@@ -1,0 +1,14 @@
+name: Dot
+targets:
+  Dot:
+    type: application
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources: [App.swift]
+    info:
+      path: Info.plist
+      properties:
+        UILaunchScreen: {}
+        CFBundleDisplayName: Dot
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: com.example.mydot

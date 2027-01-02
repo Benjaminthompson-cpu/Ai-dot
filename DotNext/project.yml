@@ -13,6 +13,8 @@ targets:
       path: Info.plist
       properties:
         CFBundleDisplayName: Thompson Dot
+        CFBundleShortVersionString: "1.0.1"
+        CFBundleVersion: "2"
         UILaunchScreen: {}
         CFBundleIcons:
           CFBundlePrimaryIcon:

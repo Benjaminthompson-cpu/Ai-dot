@@ -30,6 +30,8 @@ jobs:
           set -euo pipefail
           APP=DotNext/Build/Build/Products/Release-iphoneos/ThompsonDot.app
           test "$( /usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Info.plist")" = uk.thompson.dot.next
+          test "$( /usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$APP/Info.plist")" = 1.0.1
+          test "$( /usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$APP/Info.plist")" = 2
           test -f "$APP/ThompsonDot"
           lipo -archs "$APP/ThompsonDot" | grep arm64
           mkdir -p Out/Payload

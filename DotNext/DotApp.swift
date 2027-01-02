@@ -186,6 +186,7 @@ struct DotOrb:View {
     @StateObject private var listener=VoiceInput()
     @State private var picking=false
     @State private var clear=false
+    @FocusState private var composing:Bool
     @Environment(\.scenePhase) var phase
     var body:some View {
         NavigationStack{
@@ -213,33 +214,33 @@ struct DotOrb:View {
                             }
                             ForEach(model.db.chats){m in bubble(m).id(m.id)}
                         }.padding()
-                    }.onChange(of:model.db.chats.count){_ in if let id=model.db.chats.last?.id{withAnimation(.easeOut(duration:0.2)){proxy.scrollTo(id,anchor:.bottom)}}}
+                    }.scrollDismissesKeyboard(.interactively).simultaneousGesture(TapGesture().onEnded{composing=false}).onChange(of:model.db.chats.count){_ in if let id=model.db.chats.last?.id{withAnimation(.easeOut(duration:0.2)){proxy.scrollTo(id,anchor:.bottom)}}}
                 }
                 if !model.fileName.isEmpty{HStack{Label(model.fileName,systemImage:"doc");Spacer();Button("Remove"){model.fileName="";model.fileText=""}}.font(.caption).padding(.horizontal)}
                 if listener.active { Text(listener.partial.isEmpty ? "Listening locally…":listener.partial).font(.caption).foregroundStyle(.cyan).padding(.horizontal) }
                 if !listener.error.isEmpty {Text(listener.error).font(.caption).foregroundStyle(.orange)}
                 HStack{
-                    Button {picking=true} label:{Image(systemName:"paperclip").font(.title3)}
+                    Button {composing=false;picking=true} label:{Image(systemName:"paperclip").font(.title3)}
                     Toggle(isOn:$model.researchNext){Label("Research",systemImage:"globe")}.toggleStyle(.button).font(.caption)
                     Spacer()
-                    Button(listener.active ? "Stop mic":"Mic"){if listener.active{listener.finish()}else{listener.start()}}.buttonStyle(.bordered).disabled(model.busy)
-                    Button("Hey Dot"){listener.start(wake:true)}.font(.caption).disabled(model.busy||listener.active)
+                    Button(listener.active ? "Stop mic":"Mic"){composing=false;if listener.active{listener.finish()}else{listener.start()}}.buttonStyle(.bordered).disabled(model.busy)
+                    Button("Hey Dot"){composing=false;listener.start(wake:true)}.font(.caption).disabled(model.busy||listener.active)
                 }.padding(.horizontal)
                 HStack(alignment:.bottom){
-                    TextField("Ask anything…",text:$model.draft,axis:.vertical).lineLimit(1...5).padding(12).background(.thinMaterial,in:RoundedRectangle(cornerRadius:18))
-                    Button{if model.busy{model.cancel()}else{listener.stop();model.send()}}label:{Image(systemName:model.busy ? "stop.circle.fill":"arrow.up.circle.fill").font(.system(size:36))}
+                    TextField("Ask anything…",text:$model.draft,axis:.vertical).focused($composing).lineLimit(1...5).padding(12).background(.thinMaterial,in:RoundedRectangle(cornerRadius:18))
+                    Button{composing=false;if model.busy{model.cancel()}else{listener.stop();model.send()}}label:{Image(systemName:model.busy ? "stop.circle.fill":"arrow.up.circle.fill").font(.system(size:36))}
                         .disabled(!model.busy && model.draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
                 }.padding(.horizontal).padding(.bottom,8)
             }
             .background(LinearGradient(colors:[Color(red:0.035,green:0.06,blue:0.12),.black],startPoint:.topLeading,endPoint:.bottomTrailing))
-            .toolbar{ToolbarItem(placement:.navigationBarTrailing){Button{clear=true}label:{Image(systemName:"square.and.pencil")}.disabled(model.busy)}}
+            .toolbar{ToolbarItem(placement:.navigationBarTrailing){Button{composing=false;clear=true}label:{Image(systemName:"square.and.pencil")}.disabled(model.busy)};ToolbarItemGroup(placement:.keyboard){Spacer();Button("Done"){composing=false}}}
             .confirmationDialog("Clear this chat? Saved memory and tasks stay.",isPresented:$clear){Button("Clear chat",role:.destructive){model.clearChat()}}
             .fileImporter(isPresented:$picking,allowedContentTypes:[.plainText,.text,.sourceCode],allowsMultipleSelection:false){result in
                 if case .success(let urls)=result,let url=urls.first{model.readFile(url)}
             }
             .onChange(of:listener.finished){result in if !result.isEmpty{model.draft=result}}
-            .onChange(of:phase){p in if p != .active{listener.stop()}}
-            .onDisappear{listener.stop()}
+            .onChange(of:phase){p in if p != .active{composing=false;listener.stop()}}
+            .onDisappear{composing=false;listener.stop()}
         }
     }
     private func bubble(_ m:Chat)->some View {
@@ -264,13 +265,15 @@ struct DotOrb:View {
     @State private var query=""
     @State private var note=""
     @State private var tag="Personal"
+    private enum Field:Hashable{case note,tag}
+    @FocusState private var focus:Field?
     var body:some View {
         NavigationStack{List {
             Section("Private local notebook"){
                 Text("Save personal preferences, notes, project knowledge and public references. Only relevant entries are included in cloud chats if memory sharing is enabled.").font(.caption).foregroundStyle(.secondary)
-                TextField("What should Dot remember?",text:$note,axis:.vertical).lineLimit(1...4)
-                TextField("Category",text:$tag)
-                Button("Save memory"){model.addFact(note,tag:tag);note=""}.disabled(note.trimmingCharacters(in:.whitespaces).isEmpty)
+                TextField("What should Dot remember?",text:$note,axis:.vertical).focused($focus,equals:.note).lineLimit(1...4)
+                TextField("Category",text:$tag).focused($focus,equals:.tag).submitLabel(.done).onSubmit{focus=nil}
+                Button("Save memory"){focus=nil;model.addFact(note,tag:tag);note=""}.disabled(note.trimmingCharacters(in:.whitespaces).isEmpty)
                 ShareLink(item:model.exportNotebook()){Label("Export private notebook",systemImage:"square.and.arrow.up")}
             }
             Section("Saved · \(model.db.memory.count)"){
@@ -279,7 +282,7 @@ struct DotOrb:View {
                     .swipeActions{Button("Delete",role:.destructive){model.deleteFact(f.id)}}
                 }
             }
-        }.navigationTitle("Memory").searchable(text:$query)}
+        }.scrollDismissesKeyboard(.interactively).navigationTitle("Memory").searchable(text:$query).toolbar{ToolbarItemGroup(placement:.keyboard){Spacer();Button("Done"){focus=nil}}}.onDisappear{focus=nil}}
     }
 }
 @MainActor struct ToolsScreen:View {
@@ -289,18 +292,20 @@ struct DotOrb:View {
     @State private var due=Date().addingTimeInterval(3600)
     @State private var arithmetic=""
     @State private var calc=""
+    private enum Field:Hashable{case arithmetic,todo}
+    @FocusState private var focus:Field?
     var body:some View {
         NavigationStack{Form {
             Section("Calculator · works offline"){
-                TextField("e.g. (12+8)*3",text:$arithmetic)
-                Button("Calculate"){calc=AgentCore.calculate(arithmetic).map{String(format:"%.12g",$0)} ?? "Invalid expression"}
+                TextField("e.g. (12+8)*3",text:$arithmetic).focused($focus,equals:.arithmetic).submitLabel(.done).onSubmit{focus=nil}
+                Button("Calculate"){focus=nil;calc=AgentCore.calculate(arithmetic).map{String(format:"%.12g",$0)} ?? "Invalid expression"}
                 if !calc.isEmpty{Text(calc).font(.title2.monospacedDigit()).foregroundStyle(.cyan)}
             }
             Section("Tasks & reminders"){
-                TextField("New task",text:$todo)
+                TextField("New task",text:$todo).focused($focus,equals:.todo).submitLabel(.done).onSubmit{focus=nil}
                 Toggle("Set reminder",isOn:$reminder)
                 if reminder{DatePicker("When",selection:$due,in:Date()...)}
-                Button("Add task"){model.addTodo(todo,due:reminder ? due:nil);todo=""}.disabled(todo.trimmingCharacters(in:.whitespaces).isEmpty)
+                Button("Add task"){focus=nil;model.addTodo(todo,due:reminder ? due:nil);todo=""}.disabled(todo.trimmingCharacters(in:.whitespaces).isEmpty)
                 ForEach(model.db.todos){item in
                     VStack(alignment:.leading,spacing:6){Button{model.toggleTodo(item.id)}label:{Label(item.text,systemImage:item.done ? "checkmark.circle.fill":"circle").strikethrough(item.done)}
                         if let d=item.due{Text(d.formatted()).font(.caption).foregroundStyle(.secondary);Button("Schedule local notification"){Task{await model.schedule(item.id)}}.font(.caption)}
@@ -311,7 +316,7 @@ struct DotOrb:View {
                 Text("/calc 12*8\n/remember My preference\n/note Project idea\n/todo Test my build\n/research Swift language")
                 Text("Research searches public Wikipedia references, not the whole web. Code can be drafted and shared, not executed on iOS. Tasks are local, not continuous background jobs.").font(.caption).foregroundStyle(.secondary)
             }
-        }.navigationTitle("Tools")}
+        }.scrollDismissesKeyboard(.interactively).navigationTitle("Tools").toolbar{ToolbarItemGroup(placement:.keyboard){Spacer();Button("Done"){focus=nil}}}.onDisappear{focus=nil}}
     }
 }
 @MainActor struct ConfigScreen:View {
@@ -319,10 +324,12 @@ struct DotOrb:View {
     @State private var groq=""
     @State private var router=""
     @State private var saved=""
+    private enum Field:Hashable{case name,groq,router}
+    @FocusState private var focus:Field?
     var body:some View {
         NavigationStack{Form{
             Section("Personal AI"){
-                TextField("Assistant name",text:$model.name)
+                TextField("Assistant name",text:$model.name).focused($focus,equals:.name).submitLabel(.done).onSubmit{focus=nil}
                 Picker("Preferred brain",selection:$model.preferred){ForEach(Brain.allCases){b in Text(b.rawValue).tag(b.rawValue)}}
                 Toggle("Read answers aloud",isOn:$model.speak)
             }
@@ -332,14 +339,14 @@ struct DotOrb:View {
                 Toggle("Include relevant local memories",isOn:$model.memoryContext)
                 Text("When enabled, a question and recent chat context are sent to your selected provider, and may be sent to the other enabled provider if the first fails. Memory is opt-in. An attached text file is sent only with the next cloud request. Check each provider's data policy; do not share secrets.").font(.caption)
                 Link("Get a free Groq API key",destination:URL(string:"https://console.groq.com/keys")!)
-                SecureField("Groq key (device Keychain)",text:$groq).textInputAutocapitalization(.never).autocorrectionDisabled()
+                SecureField("Groq key (device Keychain)",text:$groq).focused($focus,equals:.groq).submitLabel(.done).onSubmit{focus=nil}.textInputAutocapitalization(.never).autocorrectionDisabled()
                 Toggle("I confirm Groq is a free-only account",isOn:$model.groqFree)
-                Button("Save Groq key"){if Vault.save(.groq,groq){groq="";saved="Groq key saved locally"}else{saved="Keychain save failed"}}
+                Button("Save Groq key"){focus=nil;if Vault.save(.groq,groq){groq="";saved="Groq key saved locally"}else{saved="Keychain save failed"}}.disabled(groq.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
                 Text("Groq: \(model.remaining(.groq)) local requests remaining today · "+(Vault.load(.groq).isEmpty ? "no key":"key stored")).font(.caption)
                 Link("Get a free OpenRouter API key",destination:URL(string:"https://openrouter.ai/keys")!)
-                SecureField("OpenRouter key (device Keychain)",text:$router).textInputAutocapitalization(.never).autocorrectionDisabled()
+                SecureField("OpenRouter key (device Keychain)",text:$router).focused($focus,equals:.router).submitLabel(.done).onSubmit{focus=nil}.textInputAutocapitalization(.never).autocorrectionDisabled()
                 Toggle("I confirm OpenRouter is a free-only account",isOn:$model.routerFree)
-                Button("Save OpenRouter key"){if Vault.save(.router,router){router="";saved="OpenRouter key saved locally"}else{saved="Keychain save failed"}}
+                Button("Save OpenRouter key"){focus=nil;if Vault.save(.router,router){router="";saved="OpenRouter key saved locally"}else{saved="Keychain save failed"}}.disabled(router.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
                 Text("OpenRouter: \(model.remaining(.router)) local requests remaining today · "+(Vault.load(.router).isEmpty ? "no key":"key stored")).font(.caption)
                 if !saved.isEmpty{Text(saved).foregroundStyle(.cyan).font(.caption)}
             }
@@ -348,8 +355,8 @@ struct DotOrb:View {
                 Button("Forget Groq key",role:.destructive){_ = Vault.save(.groq,"");model.groqFree=false;saved="Groq key removed"}
                 Button("Forget OpenRouter key",role:.destructive){_ = Vault.save(.router,"");model.routerFree=false;saved="OpenRouter key removed"}
                 Text("Notebook export contains local conversations, notes and tasks. No API keys. Keep exports private.").font(.caption)
-                Text("Thompson Dot 1.0 · Independent build").font(.caption).foregroundStyle(.secondary)
+                Text("Thompson Dot 1.0.1 · Independent build").font(.caption).foregroundStyle(.secondary)
             }
-        }.navigationTitle("Settings")}
+        }.scrollDismissesKeyboard(.interactively).navigationTitle("Settings").toolbar{ToolbarItemGroup(placement:.keyboard){Spacer();Button("Done"){focus=nil}}}.onDisappear{focus=nil}}
     }
 }

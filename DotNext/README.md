@@ -11,3 +11,6 @@ Install unsigned IPA using your existing FlekDeck. Open Settings: get a genuinel
 - Local notebook encrypted by iOS Data Protection, excluded from backup; keys are device-only Keychain. Recent history goes to configured free providers when you send a cloud request; opt-in matching memories and attached file excerpt are sent only when explicitly enabled/attached. Research query goes to public Wikipedia API. Cloud providers' own privacy/data terms apply.
 
 CI tests arithmetic, bounded free-only policy, quota reset, selective memory and native IPA compilation. No physical iPhone testing, provider-key validation or always-on background agent claims.
+
+## 1.0.1
+Keyboard dismisses after sending, saving keys or memory, adding tasks, calculation, tapping chat content, scrolling or using Done. Blank API-key save buttons are disabled; use Forget Key deliberately. Same bundle ID and storage keys.

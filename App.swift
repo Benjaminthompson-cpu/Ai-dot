@@ -19,6 +19,7 @@ struct DotApp: App {
                 Web(address: "https://claude.ai").tabItem { Label("Claude", systemImage: "sparkle") }
             }
             .modifier(FaceLock())
+            .modifier(ThemeStyle())
         } }
 }
 
@@ -135,7 +136,7 @@ struct ChatView: View {
 
     @ViewBuilder private var controls: some View {
                 Picker("AI", selection: $engine) {
-                    ForEach(["Auto", "Apple", "Groq", "OpenRouter"], id: \.self) { Text($0) }
+                    ForEach(["Auto", "Server", "Apple", "Groq", "OpenRouter"], id: \.self) { Text($0) }
                 }
                 .pickerStyle(.segmented)
                 .padding(.horizontal)
@@ -364,19 +365,9 @@ struct ChatView: View {
             }
             var reply = Msg(mine: false, text: "No AI could answer. Check your keys and connection.")
             var errors: [String] = []
-            for name in engine == "Auto" ? ["Groq", "OpenRouter", "Apple"] : [engine] {
+            for name in engine == "Auto" ? ["Server", "Groq", "OpenRouter", "Apple"] : [engine] {
                 do {
-                    let text: String
-                    if name == "Apple" {
-                        text = try await AI.onDevice(system: prompt, history: history)
-                    } else {
-                        let groq = name == "Groq"
-                        let key = Keys.load(name)
-                        if key.isEmpty { throw Failure(errorDescription: "No key in Settings") }
-                        text = try await AI.online(
-                            url: groq ? "https://api.groq.com/openai/v1/chat/completions" : "https://openrouter.ai/api/v1/chat/completions",
-                            key: key, model: groq ? groqModel : routerModel, system: prompt, history: history)
-                    }
+                    let text = try await AI.ask(name, system: prompt, history: history)
                     reply = Msg(mine: false, text: text, source: found.map { name + " • " + $0.link } ?? name)
                     break
                 } catch {
@@ -396,6 +387,9 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var groq = Keys.load("Groq")
     @State private var router = Keys.load("OpenRouter")
+    @State private var server = Keys.load("Server")
+    @AppStorage("serverURL") private var serverURL = ""
+    @AppStorage("theme") private var theme = "Classic"
     @AppStorage("notes") private var notes = ""
     @AppStorage("groqModel") private var groqModel = "openai/gpt-oss-20b"
     @AppStorage("routerModel") private var routerModel = "openrouter/free"
@@ -403,6 +397,17 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section("Theme") {
+                    Picker("Theme", selection: $theme) { ForEach(Theme.names, id: \.self) { Text($0) } }
+                        .pickerStyle(.inline)
+                        .labelsHidden()
+                }
+                Section("My Cloudflare server") {
+                    TextField("https://…workers.dev", text: $serverURL)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                    SecureField("Server password", text: $server)
+                }
                 Section("Free API keys") {
                     SecureField("Groq key", text: $groq)
                     SecureField("OpenRouter key", text: $router)
@@ -420,6 +425,7 @@ struct SettingsView: View {
             .scrollDismissesKeyboard(.immediately)
             .toolbar {
                 Button("Done") {
+                    Keys.save("Server", server)
                     Keys.save("Groq", groq)
                     Keys.save("OpenRouter", router)
                     dismiss()
@@ -448,6 +454,7 @@ struct DotFace: View {
     var listening = false
     @AppStorage("celebrate") private var celebrate = 0.0
     @AppStorage("colour") private var colour = "Purple"
+    @AppStorage("theme") private var theme = "Classic"
     @State private var poked = false
 
     var body: some View {
@@ -460,7 +467,7 @@ struct DotFace: View {
             let bob = sin(t * (busy ? 8 : 2)) * (busy ? 6 : 4)
             let look = busy ? sin(t * 4) * 5 : sin(t * 0.7) * 2
             ZStack {
-                Circle().fill(.linearGradient(colors: Look.gradient(colour), startPoint: .top, endPoint: .bottom))
+                Circle().fill(.linearGradient(colors: Theme.named(theme, colour: colour).orb, startPoint: .top, endPoint: .bottom))
                 VStack(spacing: 8) {
                     HStack(spacing: 18) {
                         ForEach(0..<2, id: \.self) { _ in

@@ -2,11 +2,47 @@ import SwiftUI
 import AudioToolbox
 import AVFoundation
 
+struct Theme {
+    static let names = ["Classic", "Midnight Glass", "Aurora", "Pearl", "Black & Gold"]
+    let background: [Color]
+    let orb: [Color]
+    let accent: Color
+    let scheme: ColorScheme?
+
+    static func rgb(_ r: Double, _ g: Double, _ b: Double) -> Color {
+        Color(red: r / 255, green: g / 255, blue: b / 255)
+    }
+
+    static func named(_ name: String, colour: String) -> Theme {
+        switch name {
+        case "Midnight Glass":
+            return Theme(background: [rgb(14, 16, 34), rgb(4, 5, 12)], orb: [rgb(90, 110, 255), rgb(170, 80, 230)], accent: rgb(130, 125, 255), scheme: .dark)
+        case "Aurora":
+            return Theme(background: [rgb(20, 60, 90), rgb(45, 20, 75)], orb: [rgb(60, 220, 190), rgb(110, 100, 245)], accent: rgb(45, 200, 180), scheme: .dark)
+        case "Pearl":
+            return Theme(background: [rgb(252, 250, 247), rgb(234, 230, 240)], orb: [rgb(255, 190, 170), rgb(170, 160, 245)], accent: rgb(115, 95, 200), scheme: .light)
+        case "Black & Gold":
+            return Theme(background: [rgb(18, 17, 15), .black], orb: [rgb(245, 210, 130), rgb(160, 115, 45)], accent: rgb(215, 175, 95), scheme: .dark)
+        default:
+            return Theme(background: Look.gradient(colour).map { $0.opacity(0.22) }, orb: Look.gradient(colour), accent: .blue, scheme: nil)
+        }
+    }
+}
+
 struct Backdrop: View {
     @AppStorage("colour") private var colour = "Purple"
+    @AppStorage("theme") private var theme = "Classic"
     var body: some View {
-        LinearGradient(colors: Look.gradient(colour).map { $0.opacity(0.22) }, startPoint: .topLeading, endPoint: .bottomTrailing)
+        LinearGradient(colors: Theme.named(theme, colour: colour).background, startPoint: .top, endPoint: .bottom)
             .ignoresSafeArea()
+    }
+}
+
+struct ThemeStyle: ViewModifier {
+    @AppStorage("theme") private var theme = "Classic"
+    func body(content: Content) -> some View {
+        let look = Theme.named(theme, colour: "Purple")
+        content.tint(look.accent).preferredColorScheme(look.scheme)
     }
 }
 
@@ -64,6 +100,14 @@ struct WelcomeView: View {
 extension AI {
     static func ask(_ name: String, system: String, history: [Msg]) async throws -> String {
         if name == "Apple" { return try await onDevice(system: system, history: history) }
+        if name == "Server" {
+            let address = (UserDefaults.standard.string(forKey: "serverURL") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let password = Keys.load("Server")
+            guard address.hasPrefix("https://"), URL(string: address) != nil, !password.isEmpty else {
+                throw Failure(errorDescription: "Add your server address and password in Settings")
+            }
+            return try await online(url: address, key: password, model: "server", system: system, history: history)
+        }
         let groq = name == "Groq"
         let key = Keys.load(name)
         if key.isEmpty { throw Failure(errorDescription: "No key in Settings") }
@@ -77,7 +121,7 @@ extension AI {
     // Parallel mode: every AI answers at once
     static func askAll(system: String, history: [Msg]) async -> [Msg] {
         await withTaskGroup(of: Msg.self) { group in
-            for name in ["Groq", "OpenRouter", "Apple"] {
+            for name in ["Server", "Groq", "OpenRouter", "Apple"] {
                 group.addTask {
                     do {
                         let text = try await ask(name, system: system, history: history)
@@ -142,7 +186,7 @@ struct LiveView: View {
         let system = "You are \(name), in a spoken conversation. Reply in one to three short sentences."
         Task {
             var reply = "Sorry, I couldn't answer."
-            for engine in ["Groq", "OpenRouter", "Apple"] {
+            for engine in ["Server", "Groq", "OpenRouter", "Apple"] {
                 if let text = try? await AI.ask(engine, system: system, history: history) {
                     reply = text
                     break

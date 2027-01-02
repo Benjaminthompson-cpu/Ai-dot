@@ -1,0 +1,44 @@
+name: Free Thompson Voice IPA
+on:
+  push:
+    branches: [voice-controller]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ipa:
+    runs-on: macos-26
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test compound commands and URL safety
+        working-directory: VoiceController
+        run: |
+          swiftc VoiceCore.swift VoiceChecks.swift -o /tmp/ThompsonVoiceChecks
+          /tmp/ThompsonVoiceChecks
+      - name: Compile native iPhone app
+        working-directory: VoiceController
+        run: |
+          command -v xcodegen || brew install xcodegen
+          xcodegen generate
+          xcodebuild -project ThompsonVoice.xcodeproj -scheme ThompsonVoice -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath Build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" build
+      - name: Verify and package unsigned IPA
+        run: |
+          set -euo pipefail
+          APP=VoiceController/Build/Build/Products/Release-iphoneos/ThompsonVoice.app
+          test "$( /usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Info.plist")" = uk.thompson.voice
+          test "$( /usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$APP/Info.plist")" = 1.0.0
+          test -f "$APP/ThompsonVoice"
+          lipo -archs "$APP/ThompsonVoice" | grep arm64
+          mkdir -p Out/Payload
+          cp -R "$APP" Out/Payload/
+          (cd Out && zip -qr ThompsonVoice-1.0.0-unsigned.ipa Payload)
+          unzip -t Out/ThompsonVoice-1.0.0-unsigned.ipa
+          shasum -a 256 Out/ThompsonVoice-1.0.0-unsigned.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ThompsonVoice-1.0.0-unsigned
+          path: Out/ThompsonVoice-1.0.0-unsigned.ipa
+          retention-days: 14

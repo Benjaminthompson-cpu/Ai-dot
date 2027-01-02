@@ -68,7 +68,7 @@ enum WeatherCore {
             "^(?:what will (?:the )?weather be(?: like)?|will it (?:rain|snow|be sunny|be cold|be hot)|is it (?:raining|snowing|windy|sunny|cold|hot)|how (?:hot|cold|windy) is it|what temperature is it)(?: (today|tomorrow|now|right now))? (?:in|for|at) (.+)$",
             "^(?:(?:7|seven)[ -]day (?:weather )?forecast|(?:weather )?forecast for (?:the )?next (?:7|seven) days) (?:in|for) (.+)$",
             "^(?:weather(?: forecast)?|forecast|temperature|rain|snow) (.+)$",
-            "^(.+) (?:weather(?: forecast)?|forecast|temperature)$"
+            "^(.+?) (?:weather(?: forecast)?|forecast|temperature)$"
         ]
         for (i,pat) in patterns.enumerated(){
             if let matches=match(text,pat){

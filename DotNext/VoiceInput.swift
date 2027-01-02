@@ -50,7 +50,7 @@ import AVFoundation
                 }
             }
             DispatchQueue.main.asyncAfter(deadline:.now()+20){[weak self] in if let self,self.ticket==id,self.active{self.complete(wake:wake)}}
-        }catch{stop();error="Microphone could not start."}
+        }catch{stop();self.error="Microphone could not start."}
     }
     private func complete(wake:Bool){
         var value=partial.trimmingCharacters(in:.whitespacesAndNewlines)

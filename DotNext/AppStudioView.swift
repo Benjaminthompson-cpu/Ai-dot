@@ -279,9 +279,9 @@ private extension StudioTheme {
                 Toggle("Allow protected app-storage fallback only if Keychain fails",isOn:$fallback).font(.caption)
                 HStack{
                     Button("Save token"){if model.saveToken(token,allowFallback:fallback){token="";fallback=false}}.buttonStyle(.borderedProminent).disabled(model.busy||token.isEmpty)
-                    Button("Read-only test"){model.testToken()}.buttonStyle(.bordered).disabled(model.busy||!model.hasToken)
+                    Button("Read-only test"){model.testToken()}.buttonStyle(.bordered).disabled(model.busy || !model.hasToken)
                 }
-                Button("Forget local token",role:.destructive){model.forgetToken();token=""}.disabled(model.busy||!model.hasToken)
+                Button("Forget local token",role:.destructive){model.forgetToken();token=""}.disabled(model.busy || !model.hasToken)
                 Link("Manage / revoke GitHub token",destination:URL(string:"https://github.com/settings/personal-access-tokens")!)
             }
             card("How builds are protected",icon:"checkmark.shield"){
@@ -313,7 +313,7 @@ private extension StudioTheme {
                     if let checked=build.checked{Text("Last checked "+checked.formatted(date:.omitted,time:.shortened)).font(.caption2).foregroundStyle(.secondary)}
                     if let message=build.message{Text(message).font(.caption).foregroundStyle(.secondary)}
                     HStack{
-                        Button("Refresh status"){model.refresh(build)}.buttonStyle(.borderedProminent).disabled(model.busy||!model.hasToken)
+                        Button("Refresh status"){model.refresh(build)}.buttonStyle(.borderedProminent).disabled(model.busy || !model.hasToken)
                         if let run=build.runID,let url=StudioFactory.runURL(run){Link("GitHub run",destination:url).buttonStyle(.bordered)}
                     }
                     if !build.jobs.isEmpty{
@@ -352,7 +352,7 @@ private extension StudioTheme {
                 HStack{
                     Button("Download "+(ios ? "IPA":"APK")){model.download(artifact,build:build,filename:filename)}.buttonStyle(.borderedProminent)
                     Button("Source ZIP"){model.download(artifact,build:build,filename:build.spec.slug+(ios ? "-ios-source.zip":"-android-source.zip"))}.buttonStyle(.bordered)
-                }.disabled(model.busy||!model.hasToken)
+                }.disabled(model.busy || !model.hasToken)
             }
             if !artifact.expired,let run=build.runID,let url=StudioFactory.artifactURL(run:run,artifact:artifact.id){
                 HStack{Link("GitHub artifact ZIP",destination:url);ShareLink(item:url){Image(systemName:"square.and.arrow.up")}}.font(.caption)

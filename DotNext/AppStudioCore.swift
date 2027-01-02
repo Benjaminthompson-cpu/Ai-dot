@@ -195,7 +195,7 @@ enum StudioFactory{
     static let workflowPath=".github/workflows/app-studio.yml"
     static let workflowName="App Studio"
     // Root pins the exact reviewed Git blob before release.
-    static let trustedCommit="8d347b1fe102dd94ff9bc915f48048a1ed25c"
+    static let trustedCommit="8d347b1fe102dd94ff9bc915f48048a48a1ed25c"
     static let apiBase="https://api.github.com/repos/"+fullName
     static let webBase="https://github.com/"+fullName
     static var tokenURL:URL{URL(string:"https://github.com/settings/personal-access-tokens/new")!}

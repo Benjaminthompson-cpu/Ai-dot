@@ -36,7 +36,7 @@ import Foundation
         expect(!StudioFactory.artifactMatches("studio-android-"+draft.id,build:draft.id,platform:.ios),"wrong platform blocked")
         expect(!StudioFactory.artifactMatches("studio-ios-"+draft.id+"/evil",build:draft.id,platform:.both),"unexpected artifact blocked")
         expect(!StudioFactory.runMatches(id:draft.id,title:"App Studio "+draft.id,path:StudioFactory.workflowPath,branch:"main",event:"workflow_dispatch",headSHA:"bad-commit",workflowID:1,expectedWorkflowID:1),"wrong revision")
-        if StudioFactory.pinConfigured{
+        expect(StudioFactory.pinConfigured,"trusted factory pin must be configured"); if StudioFactory.pinConfigured{
             expect(StudioFactory.runMatches(id:draft.id,title:"App Studio "+draft.id,path:StudioFactory.workflowPath,branch:StudioFactory.ref,event:"workflow_dispatch",headSHA:StudioFactory.trustedCommit,workflowID:1,expectedWorkflowID:1),"pinned exact run")
         }
         expect(StudioFactory.runURL(123)?.absoluteString=="https://github.com/Benjaminthompson-cpu/Dot/actions/runs/123","fixed run URL")

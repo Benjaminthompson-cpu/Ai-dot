@@ -73,8 +73,16 @@ enum AgentCore {
     }
     static func matches(_ query: String, _ memory: [Fact], _ limit: Int=6) -> [Fact] {
         let words=terms(query)
-        return Array(memory.map { f in (f, words.intersection(terms(f.text+" "+f.tag)).count) }
-            .filter {$0.1>0}.sorted { $0.1 == $1.1 ? $0.0.date > $1.0.date : $0.1 > $1.1 }.prefix(limit).map {$0.0})
+        var scored: [(fact: Fact, score: Int)] = []
+        for fact in memory {
+            let score = words.intersection(terms(fact.text + " " + fact.tag)).count
+            if score > 0 { scored.append((fact: fact, score: score)) }
+        }
+        scored.sort { left, right in
+            if left.score == right.score { return left.fact.date > right.fact.date }
+            return left.score > right.score
+        }
+        return scored.prefix(max(0, limit)).map { $0.fact }
     }
     static func context(_ question:String, history:[Chat], memory:[Fact], useMemory:Bool, sources:[Source], file:String?) -> [[String:String]] {
         let base = """

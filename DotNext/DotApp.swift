@@ -317,6 +317,7 @@ import Speech
             ChatScreen().tabItem{Label("Dot",systemImage:"sparkles")}.tag(0)
             MemoryScreen().tabItem{Label("Memory",systemImage:"brain.head.profile")}.tag(1)
             ToolsScreen().tabItem{Label("Tools",systemImage:"checklist")}.tag(2)
+            AppStudioView().tabItem{Label("Studio",systemImage:"hammer.fill")}.tag(4)
             ConfigScreen().tabItem{Label("Settings",systemImage:"gearshape")}.tag(3)
         }
         .tint(.cyan)
@@ -554,7 +555,7 @@ struct DotOrb:View {
                 Text("No paid fallbacks, no automatic upgrades. Voice is local when supported. Chat and memory use protected app storage; API keys never appear in notebook exports.").font(.caption)
                 Button("Forget Groq key",role:.destructive){model.forget(.groq)}.disabled(model.setupBusy)
                 Button("Forget OpenRouter key",role:.destructive){model.forget(.router)}.disabled(model.setupBusy)
-                Text("Thompson Dot 1.0.4 · Independent build").font(.caption).foregroundStyle(.secondary)
+                Text("Thompson Dot 1.1.0 · Independent build").font(.caption).foregroundStyle(.secondary)
             }
         }.scrollDismissesKeyboard(.interactively).navigationTitle("Settings").toolbar{ToolbarItemGroup(placement:.keyboard){Spacer();Button("Done"){focus=nil}}}.onDisappear{focus=nil}
             .onChange(of:provider){_ in key="";confirmed=false;model.setupResult=""}

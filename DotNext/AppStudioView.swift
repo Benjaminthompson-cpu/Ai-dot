@@ -26,12 +26,14 @@ import Foundation
     func chooseTemplate(_ kind:StudioKind){
         guard !busy else{return};spec=StudioCore.template(kind);projectID=nil;status="Manual template loaded. Edit every screen before building."
     }
-    func generate(){
+    func generate(revise:Bool=false,cloud:DotModel?=nil){
         let idea=prompt
-        start("Drafting a blueprint using Apple Intelligence on this iPhone…"){
-            let generated=try await AppStudioService.generate(idea)
-            try Task.checkCancellation();self.spec=generated;self.projectID=nil
-            self.status="Blueprint generated locally. Review and edit all fields; no build has been sent."
+        let current=revise ? spec:nil
+        start(cloud == nil ? "Designing a native app on this iPhone…":"Designing with the explicitly selected free cloud model…"){
+            let generated:StudioSpec
+            if let cloud{generated=try await cloud.designStudio(idea,current:current)}else{generated=try await AppStudioService.generate(idea,current:current)}
+            try Task.checkCancellation();self.spec=generated;if !revise{self.projectID=nil}
+            self.status="Design ready. Test the real native preview, then refine or build. Nothing published."
         }
     }
     func saveProject(){
@@ -136,6 +138,9 @@ private extension StudioTheme {
 }
 @MainActor struct AppStudioView:View{
     @StateObject private var model=AppStudioModel()
+    @EnvironmentObject private var dot:DotModel
+    @State private var useCloud=false
+    @State private var simulator=false
     @Environment(\.scenePhase) private var scenePhase
     @State private var section=0
     @State private var review:StudioDispatchDraft?
@@ -155,6 +160,15 @@ private extension StudioTheme {
                 }.padding(16).padding(.bottom,20)
             }.background(Color.black.opacity(0.06))
                 .navigationTitle("App Studio").navigationBarTitleDisplayMode(.inline)
+        }
+        .sheet(isPresented:$simulator){
+            if let json=try? StudioCore.json(model.spec),let data=json.data(using:.utf8),let native=try? JSONDecoder().decode(PreviewAppSpec.self,from:data),native.valid{
+                VStack(spacing:0){
+                    HStack{Label("Interactive preview",systemImage:"play.rectangle").font(.headline);Spacer();Button("Done"){simulator=false}}.padding()
+                    Text("Real iOS renderer · test data is temporary · links disabled").font(.caption2).foregroundStyle(.secondary).padding(.bottom,6)
+                    PreviewStudioRoot(spec:native,persist:false).environment(\.openURL,OpenURLAction{_ in .discarded})
+                }
+            }else{Text("Fix invalid blueprint fields before previewing.")}
         }
         .sheet(item:$review){draft in
             StudioReviewSheet(draft:draft){model.dispatch(draft);section=1;review=nil}
@@ -180,7 +194,7 @@ private extension StudioTheme {
                 Spacer()
                 Image(systemName:"sparkles").foregroundStyle(.cyan).font(.title2)
             }
-            Text("Design offline-first apps with a local AI blueprint builder and a real, public GitHub build factory.").font(.subheadline).foregroundStyle(.white.opacity(0.9))
+            Text("Studio Pro · Custom data, real interactive preview and iterative AI design. Build a native app for free.").font(.subheadline).foregroundStyle(.white.opacity(0.9))
             HStack(spacing:8){badge("Local AI",icon:"brain.head.profile");badge("IPA / APK",icon:"shippingbox");badge("Free factory",icon:"lock.shield")}
         }.padding(18).background(LinearGradient(colors:[.black,.indigo.opacity(0.95),.teal.opacity(0.8)],startPoint:.topLeading,endPoint:.bottomTrailing),in:RoundedRectangle(cornerRadius:26)).overlay(RoundedRectangle(cornerRadius:26).strokeBorder(.white.opacity(0.2))).shadow(color:.indigo.opacity(0.25),radius:14,y:8)
     }
@@ -201,9 +215,12 @@ private extension StudioTheme {
     private var designer:some View{
         VStack(alignment:.leading,spacing:14){
             card("AI brief",icon:"sparkles"){
-                Text("Describe an app using generic, non-private details. Apple Intelligence drafts a blueprint here on your device, not arbitrary Swift or Android code.").font(.caption).foregroundStyle(.secondary)
+                Text("Describe the specific screens, fields and features. Studio can create editable databases, habits, quizzes and more. Preview and refine before building.").font(.caption).foregroundStyle(.secondary)
                 TextEditor(text:$model.prompt).frame(minHeight:85,maxHeight:140).padding(6).background(.primary.opacity(0.06),in:RoundedRectangle(cornerRadius:12))
-                HStack{Text("\(model.prompt.count)/1200").font(.caption2).foregroundStyle(.secondary);Spacer();Button("Generate blueprint"){model.generate()}.buttonStyle(.borderedProminent).disabled(model.busy||model.prompt.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty||model.prompt.count>1200)}
+                Toggle("Use stronger free OpenRouter AI",isOn:$useCloud).disabled(model.busy || !dot.available(.router))
+                Text(useCloud ? "Only this generic brief and, for a revision, the public draft are sent. Requires verified $0 key cap and free-only routes.":"On-device AI. No app idea leaves your phone until you approve the public build.").font(.caption2).foregroundStyle(.secondary)
+                HStack{Text("\(model.prompt.count)/1200").font(.caption2).foregroundStyle(.secondary);Spacer();Button("Design new app"){model.generate(cloud:useCloud ? dot:nil)}.buttonStyle(.borderedProminent).disabled(model.busy||model.prompt.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty||model.prompt.count>1200)}
+                Button("Refine current app"){model.generate(revise:true,cloud:useCloud ? dot:nil)}.buttonStyle(.bordered).disabled(model.busy||model.prompt.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty||model.prompt.count>1200)
             }
             card("Manual starter templates",icon:"square.stack.3d.up"){
                 LazyVGrid(columns:columns,spacing:9){
@@ -227,8 +244,8 @@ private extension StudioTheme {
                         TextField("Screen title",text:$screen.title).textFieldStyle(.roundedBorder)
                         Picker("Screen type",selection:$screen.kind){ForEach(StudioKind.allCases){Text($0.label).tag($0)}}
                         TextField("Description",text:$screen.description,axis:.vertical).textFieldStyle(.roundedBorder)
-                        Text("Starter items · one per line (maximum 12)").font(.caption).foregroundStyle(.secondary)
-                        TextEditor(text:Binding(get:{screen.items.joined(separator:"\n")},set:{screen.items=$0.split(separator:"\n",omittingEmptySubsequences:false).map(String.init)})).frame(minHeight:70,maxHeight:110).padding(5).background(.primary.opacity(0.05),in:RoundedRectangle(cornerRadius:10))
+                        Text(screen.kind.itemGuide).font(.caption).foregroundStyle(.secondary)
+                        TextEditor(text:Binding(get:{screen.items.joined(separator:"\n")},set:{screen.items=$0.split(separator:"\n",omittingEmptySubsequences:true).map(String.init)})).frame(minHeight:70,maxHeight:110).padding(5).background(.primary.opacity(0.05),in:RoundedRectangle(cornerRadius:10))
                     }.padding(10).background(.primary.opacity(0.05),in:RoundedRectangle(cornerRadius:13))
                 }
                 HStack{Text("\(model.spec.screens.count) / 5 screens").font(.caption).foregroundStyle(.secondary);Spacer()
@@ -236,8 +253,9 @@ private extension StudioTheme {
                 }
             }.disabled(model.busy)
             card("Blueprint preview",icon:"iphone"){
-                Text("Visual mock-up of your schema, not a compiled app. The factory renders functional offline template screens.").font(.caption).foregroundStyle(.secondary)
+                Text("Test the exact iOS renderer before building. Android uses equivalent native components; neither preview replaces testing an installed app.").font(.caption).foregroundStyle(.secondary)
                 StudioBlueprintPreview(spec:model.spec)
+                Button{simulator=true}label:{Label("Run interactive preview",systemImage:"play.circle.fill").frame(maxWidth:.infinity)}.buttonStyle(.borderedProminent).disabled(model.busy || (try? StudioCore.json(model.spec)) == nil)
                 if let json=try? StudioCore.json(model.spec,pretty:true){
                     DisclosureGroup("View exact spec JSON"){Text(json).font(.system(.caption,design:.monospaced)).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading).padding(8)}
                     ShareLink(item:json){Label("Share blueprint JSON",systemImage:"square.and.arrow.up")}.buttonStyle(.bordered)
@@ -270,7 +288,7 @@ private extension StudioTheme {
             card("Fixed GitHub factory",icon:"lock.shield"){
                 LabeledContent("Repository",value:StudioFactory.fullName)
                 LabeledContent("Visibility",value:"Public")
-                LabeledContent("Workflow",value:"App Studio · main")
+                LabeledContent("Workflow",value:"App Studio · Studio Pro")
                 LabeledContent("Credential",value:model.tokenLocation)
                 Text("This dedicated public repository accepts only a reviewed template blueprint. Never use real credentials or personal data in a project. Keep standard public GitHub-hosted Actions; do not add paid runners or billing.").font(.caption).foregroundStyle(.secondary)
                 Link("Create fine-grained GitHub token",destination:StudioFactory.tokenURL)
@@ -285,7 +303,7 @@ private extension StudioTheme {
                 Link("Manage / revoke GitHub token",destination:URL(string:"https://github.com/settings/personal-access-tokens")!)
             }
             card("How builds are protected",icon:"checkmark.shield"){
-                Text("Each dispatch uses a fresh UUID, exact public payload review and a trusted factory main revision. The app never creates repositories, modifies source code on GitHub, enables paid features or retries a build automatically.").font(.callout).foregroundStyle(.secondary)
+                Text("Each dispatch uses a fresh UUID, exact public payload review and a trusted factory revision. The app never creates repositories, modifies source code on GitHub, enables paid features or retries a build automatically.").font(.callout).foregroundStyle(.secondary)
                 Text(StudioFactory.pinConfigured ? "Factory revision pinned in this release.":"Factory pin not yet configured; dispatch blocked.").font(.caption.weight(.semibold))
             }
         }

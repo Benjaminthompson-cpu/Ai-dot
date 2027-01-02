@@ -8,13 +8,13 @@ targets:
     type: application
     platform: iOS
     deploymentTarget: "16.0"
-    sources: [DotApp.swift, AgentCore.swift, AgentService.swift, VoiceInput.swift, FixtureCore.swift, LocalIntelligence.swift, WebCore.swift, WebService.swift, AppStudioCore.swift, AppStudioService.swift, AppStudioView.swift, AppStudioArchive.swift, AppStudioZip.swift, WeatherCore.swift, WeatherService.swift, "../AppIcon60x60@3x.png"]
+    sources: [DotApp.swift, AgentCore.swift, AgentService.swift, VoiceInput.swift, FixtureCore.swift, LocalIntelligence.swift, WebCore.swift, WebService.swift, AppStudioCore.swift, AppStudioService.swift, AppStudioView.swift, AppStudioArchive.swift, AppStudioZip.swift, StudioNativePreview.swift, WeatherCore.swift, WeatherService.swift, "../AppIcon60x60@3x.png"]
     info:
       path: Info.plist
       properties:
         CFBundleDisplayName: Thompson Dot
-        CFBundleShortVersionString: "1.1.0"
-        CFBundleVersion: "6"
+        CFBundleShortVersionString: "1.2.0"
+        CFBundleVersion: "7"
         UILaunchScreen: {}
         CFBundleIcons:
           CFBundlePrimaryIcon:
@@ -25,8 +25,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: uk.thompson.dot.next
         PRODUCT_NAME: ThompsonDot
-        MARKETING_VERSION: "1.1.0"
-        CURRENT_PROJECT_VERSION: "6"
+        MARKETING_VERSION: "1.2.0"
+        CURRENT_PROJECT_VERSION: "7"
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1,2"
         CODE_SIGNING_ALLOWED: NO

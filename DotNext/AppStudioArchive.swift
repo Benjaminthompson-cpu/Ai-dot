@@ -19,7 +19,7 @@ enum StudioArtifactDownload {
               a["id"] as? Int==artifactID,a["name"] as? String==expectedArtifact,a["expired"] as? Bool==false,
               let size=a["size_in_bytes"] as? Int,size>0,size<=StudioZip.cap,
               let run=a["workflow_run"] as? [String:Any],run["id"] as? Int==runID,
-              run["head_sha"] as? String==StudioFactory.trustedCommit else{throw StudioArchiveError.bad("Artifact is expired, oversized, or does not match the verified factory run.")}
+              let sha=run["head_sha"] as? String,StudioFactory.trustedRevision(sha) else{throw StudioArchiveError.bad("Artifact is expired, oversized, or does not match the verified factory run.")}
         let cfg=URLSessionConfiguration.ephemeral;cfg.timeoutIntervalForRequest=30;cfg.timeoutIntervalForResource=60;cfg.httpShouldSetCookies=false;cfg.urlCache=nil
         let s=URLSession(configuration:cfg,delegate:NoRedirect(),delegateQueue:nil)
         defer{s.invalidateAndCancel()}

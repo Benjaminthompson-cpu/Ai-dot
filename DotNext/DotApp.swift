@@ -79,6 +79,22 @@ import Speech
         if !cloudConsent{return "Key stored; cloud chat permission is off"}
         return Vault.location(b)+" · enabled"
     }
+    func designStudio(_ prompt:String,current:StudioSpec?) async throws->StudioSpec {
+        guard available(.router),!busy,!setupBusy,localError.isEmpty else{throw StudioError.message("Configure free OpenRouter in Settings first, and finish other AI work.")}
+        let key=Vault.load(.router)
+        let input=try AppStudioService.designInput(prompt,current:current)
+        guard ProcessInfo.processInfo.thermalState == .nominal else{throw StudioError.message("Wait for iPhone to cool.")}
+        var req=URLRequest(url:URL(string:"https://openrouter.ai/api/v1/key")!)
+        req.setValue("Bearer "+key,forHTTPHeaderField:"Authorization")
+        let (data,http)=try await DotService.request(req)
+        guard http.statusCode==200,let object=try JSONSerialization.jsonObject(with:data) as? [String:Any],let info=object["data"] as? [String:Any],let cap=info["limit"] as? NSNumber,cap.doubleValue==0 else{throw StudioError.message("A verified OpenRouter $0 key limit is required. No design request sent.")}
+        try Task.checkCancellation()
+        guard available(.router),Vault.load(.router)==key,db.reserve(.router) else{throw StudioError.message("Free AI not available or daily quota reached.")}
+        persist()
+        let (answer,tokens)=try await DotService.ask(.router,key:key,messages:[["role":"system","content":AppStudioService.designInstructions],["role":"user","content":input]])
+        db.recordUsage(.router,tokens);persist();try Task.checkCancellation()
+        return try StudioCore.decode(answer)
+    }
     func connect(_ b:Brain,key:String,consented:Bool,allowFallback:Bool)->Bool {
         guard consented,!setupBusy,!busy else{return false}
         do {
@@ -555,7 +571,7 @@ struct DotOrb:View {
                 Text("No paid fallbacks, no automatic upgrades. Voice is local when supported. Chat and memory use protected app storage; API keys never appear in notebook exports.").font(.caption)
                 Button("Forget Groq key",role:.destructive){model.forget(.groq)}.disabled(model.setupBusy)
                 Button("Forget OpenRouter key",role:.destructive){model.forget(.router)}.disabled(model.setupBusy)
-                Text("Thompson Dot 1.1.0 · Independent build").font(.caption).foregroundStyle(.secondary)
+                Text("Thompson Dot 1.2.0 · Independent build").font(.caption).foregroundStyle(.secondary)
             }
         }.scrollDismissesKeyboard(.interactively).navigationTitle("Settings").toolbar{ToolbarItemGroup(placement:.keyboard){Spacer();Button("Done"){focus=nil}}}.onDisappear{focus=nil}
             .onChange(of:provider){_ in key="";confirmed=false;model.setupResult=""}

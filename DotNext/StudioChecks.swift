@@ -30,16 +30,20 @@ import Foundation
         let draft=try StudioDispatchDraft(spec:spec,platform:.both)
         let object=try JSONSerialization.jsonObject(with:Data(draft.payloadJSON.utf8)) as? [String:Any]
         let inputs=object?["inputs"] as? [String:String]
-        expect(object?["ref"] as? String=="main" && inputs?["build_id"]==draft.id && inputs?["platform"]=="both" && inputs?["spec_json"]==draft.specJSON,"exact reviewed payload")
+        expect(object?["ref"] as? String==StudioFactory.ref && inputs?["build_id"]==draft.id && inputs?["platform"]=="both" && inputs?["spec_json"]==draft.specJSON,"exact reviewed payload")
         expect(StudioCore.validID(draft.id),"lowercase UUID")
         expect(StudioFactory.artifactMatches("studio-ios-"+draft.id,build:draft.id,platform:.both),"expected iOS artifact")
         expect(!StudioFactory.artifactMatches("studio-android-"+draft.id,build:draft.id,platform:.ios),"wrong platform blocked")
         expect(!StudioFactory.artifactMatches("studio-ios-"+draft.id+"/evil",build:draft.id,platform:.both),"unexpected artifact blocked")
         expect(!StudioFactory.runMatches(id:draft.id,title:"App Studio "+draft.id,path:StudioFactory.workflowPath,branch:"main",event:"workflow_dispatch",headSHA:"bad-commit",workflowID:1,expectedWorkflowID:1),"wrong revision")
         if StudioFactory.pinConfigured{
-            expect(StudioFactory.runMatches(id:draft.id,title:"App Studio "+draft.id,path:StudioFactory.workflowPath,branch:"main",event:"workflow_dispatch",headSHA:StudioFactory.trustedCommit,workflowID:1,expectedWorkflowID:1),"pinned exact run")
+            expect(StudioFactory.runMatches(id:draft.id,title:"App Studio "+draft.id,path:StudioFactory.workflowPath,branch:StudioFactory.ref,event:"workflow_dispatch",headSHA:StudioFactory.trustedCommit,workflowID:1,expectedWorkflowID:1),"pinned exact run")
         }
         expect(StudioFactory.runURL(123)?.absoluteString=="https://github.com/Benjaminthompson-cpu/Dot/actions/runs/123","fixed run URL")
+        for kind in [StudioKind.records,.quiz,.habits]{_=try StudioCore.json(StudioCore.template(kind))}
+        bad=StudioCore.template(.records);bad.screens[0].items=["Invalid | shell"];do{_=try StudioCore.json(bad);fatalError("invalid record field accepted")}catch{}
+        bad=StudioCore.template(.quiz);bad.screens[0].items=["Q | same | same | nope"];do{_=try StudioCore.json(bad);fatalError("duplicate answers accepted")}catch{}
+        expect(StudioFactory.runMatches(id:draft.id,title:"App Studio "+draft.id,path:StudioFactory.workflowPath,branch:"main",event:"workflow_dispatch",headSHA:StudioFactory.legacyCommit,workflowID:1,expectedWorkflowID:1),"legacy build still trusted")
         print("Studio checks passed: schema, privacy, exact public payload, run and artifact policy")
     }
 }

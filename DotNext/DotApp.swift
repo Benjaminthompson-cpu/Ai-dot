@@ -17,6 +17,12 @@ import Speech
     @Published var busy=false
     @Published var status="Ready"
     @Published var localError=""
+    @Published var selectedTab=0
+    @Published var setupResult=""
+    @Published var setupBusy=false
+    @Published private(set) var keyRevision=0
+    private var setupTask:Task<Void,Never>?
+    private var setupTicket=UUID()
     @Published var preferred=UserDefaults.standard.string(forKey:"dotnext.brain") ?? Brain.groq.rawValue {didSet{UserDefaults.standard.set(preferred,forKey:"dotnext.brain")}}
     @Published var groqFree=UserDefaults.standard.bool(forKey:"dotnext.groqFree") {didSet{UserDefaults.standard.set(groqFree,forKey:"dotnext.groqFree")}}
     @Published var routerFree=UserDefaults.standard.bool(forKey:"dotnext.routerFree") {didSet{UserDefaults.standard.set(routerFree,forKey:"dotnext.routerFree")}}
@@ -46,6 +52,45 @@ import Speech
     }
     func remaining(_ brain:Brain)->Int {if db.quotaDay != Notebook.day(Date()){return brain.dailyCap};return max(0,brain.dailyCap-db.counts[brain.keyName,default:0])}
     func available(_ b:Brain)->Bool { cloudConsent && (b == .groq ? groqFree : routerFree) && !Vault.load(b).isEmpty }
+    func connectionHint(_ b:Brain)->String {
+        if Vault.load(b).isEmpty{return Vault.location(b)}
+        if !(b == .groq ? groqFree:routerFree){return "Key stored; free-only confirmation is off"}
+        if !cloudConsent{return "Key stored; cloud chat permission is off"}
+        return Vault.location(b)+" · enabled"
+    }
+    func connect(_ b:Brain,key:String,consented:Bool,allowFallback:Bool)->Bool {
+        guard consented,!setupBusy,!busy else{return false}
+        do {
+            let candidate=key.trimmingCharacters(in:.whitespacesAndNewlines)
+            if !candidate.isEmpty{setupResult=try Vault.store(b,candidate,allowFallback:allowFallback);keyRevision+=1}
+            let stored=Vault.load(b)
+            guard AgentCore.validKey(stored,for:b) else{throw DotError.message("No complete API key is stored. Paste the full key from your provider.")}
+            if b == .router {routerFree=true}else{groqFree=true}
+            preferred=b.rawValue;cloudConsent=true
+            setupBusy=true;let ticket=UUID();setupTicket=ticket
+            setupResult="Key saved. Checking "+b.rawValue+"…"
+            setupTask=Task{
+                do{
+                    let validation=try await DotService.validate(b,key:stored)
+                    guard !Task.isCancelled,setupTicket==ticket else{return}
+                    setupResult=validation+" Testing a free reply…"
+                    guard db.reserve(b) else{setupResult=validation+" Local daily request cap reached.";setupBusy=false;return}
+                    persist()
+                    let (answer,tokens)=try await DotService.ask(b,key:stored,messages:[["role":"user","content":"Reply with one word: READY"]])
+                    guard !Task.isCancelled,setupTicket==ticket else{return}
+                    db.recordUsage(b,tokens);persist()
+                    setupResult="Connected ✓ "+b.rawValue+" responded: "+AgentCore.bounded(answer,80);status="Free AI connected"
+                }catch{
+                    guard !Task.isCancelled,setupTicket==ticket else{return}
+                    if error.localizedDescription.contains("nonzero provider cost"){routerFree=false}
+                    setupResult="Connection test: "+error.localizedDescription;status="Connection needs attention"
+                }
+                setupBusy=false
+            }
+            return true
+        }catch{setupResult=error.localizedDescription;return false}
+    }
+    func forget(_ b:Brain){let removed=Vault.forget(b);if b == .router{routerFree=false}else{groqFree=false};keyRevision+=1;setupResult=removed ? "Key removed locally.":"Could not confirm all key storage removed."}
     func addFact(_ text:String,tag:String="Personal",source:String?=nil){
         let t=AgentCore.bounded(text,1800);guard !t.isEmpty,localError.isEmpty else{return}
         guard db.memory.count<400 else{status="Memory is full. Export or delete entries first.";return}
@@ -76,7 +121,7 @@ import Speech
     func append(_ message:Chat){db.chats.append(message);if db.chats.count>320{db.chats=Array(db.chats.suffix(320))};persist()}
     func clearChat(){guard !busy else{return};db.chats=[];persist()}
     func cancel(){
-        generation=UUID();task?.cancel();task=nil;busy=false;voice.stopSpeaking(at:.immediate);status="Stopped"
+        generation=UUID();task?.cancel();task=nil;busy=false;setupTicket=UUID();setupTask?.cancel();setupTask=nil;setupBusy=false;voice.stopSpeaking(at:.immediate);status="Stopped"
     }
     func readFile(_ url:URL){
         guard url.startAccessingSecurityScopedResource() else{status="Unable to open file.";return}
@@ -88,7 +133,7 @@ import Speech
         }catch{status="Couldn't read this file."}
     }
     func send(){
-        let text=AgentCore.bounded(draft,4000);guard !text.isEmpty,!busy,localError.isEmpty else{return}
+        let text=AgentCore.bounded(draft,4000);guard !text.isEmpty,!busy,!setupBusy,localError.isEmpty else{return}
         let useResearch=researchNext || text.lowercased().hasPrefix("/research ")
         let q=text.lowercased().hasPrefix("/research ") ? String(text.dropFirst(10)):text
         let file=fileText.isEmpty ? nil : fileText
@@ -110,7 +155,10 @@ import Speech
         if lower.hasPrefix("/calc "){reply("Enter an arithmetic expression such as /calc (12+8)*3.",model:"Local calculator");return}
         let order=preferred==Brain.router.rawValue ? [Brain.router,.groq]:[Brain.groq,.router]
         let brains=order.filter{available($0)}
-        guard useResearch || !brains.isEmpty else{reply("No free AI is connected. Open Settings, add a free API key and confirm the free plan. Local tools still work.",model:"Local");return}
+        guard useResearch || !brains.isEmpty else{
+            let details=Brain.allCases.map{b in b.rawValue+": "+connectionHint(b)}.joined(separator:"\n")
+            reply("No free AI is enabled. Tap Connect AI to fix the setup.\n"+details,model:"Local");return
+        }
         generation=UUID();let ticket=generation
         busy=true;status=useResearch ? "Searching public references…":"Thinking…"
         task=Task {
@@ -159,11 +207,11 @@ import Speech
     @EnvironmentObject var model:DotModel
     @Environment(\.scenePhase) var phase
     var body:some View {
-        TabView{
-            ChatScreen().tabItem{Label("Dot",systemImage:"sparkles")}
-            MemoryScreen().tabItem{Label("Memory",systemImage:"brain.head.profile")}
-            ToolsScreen().tabItem{Label("Tools",systemImage:"checklist")}
-            ConfigScreen().tabItem{Label("Settings",systemImage:"gearshape")}
+        TabView(selection:$model.selectedTab){
+            ChatScreen().tabItem{Label("Dot",systemImage:"sparkles")}.tag(0)
+            MemoryScreen().tabItem{Label("Memory",systemImage:"brain.head.profile")}.tag(1)
+            ToolsScreen().tabItem{Label("Tools",systemImage:"checklist")}.tag(2)
+            ConfigScreen().tabItem{Label("Settings",systemImage:"gearshape")}.tag(3)
         }
         .tint(.cyan)
         .onChange(of:phase){new in if new != .active{model.cancel()}}
@@ -200,6 +248,9 @@ struct DotOrb:View {
                     };Spacer();Text("£0").font(.headline.monospacedDigit()).foregroundStyle(.green).padding(10).background(.green.opacity(0.12),in:Capsule())
                 }.padding(.horizontal)
                 if !model.localError.isEmpty {Text(model.localError).font(.caption).foregroundStyle(.orange)}
+                if !Brain.allCases.contains(where:{model.available($0)}){
+                    Button{composing=false;model.selectedTab=3}label:{Label("Connect free AI",systemImage:"link.badge.plus").frame(maxWidth:.infinity).padding(10).background(.cyan.opacity(0.15),in:RoundedRectangle(cornerRadius:12))}.padding(.horizontal)
+                }
                 ScrollViewReader{proxy in
                     ScrollView{
                         LazyVStack(spacing:14){
@@ -229,7 +280,7 @@ struct DotOrb:View {
                 HStack(alignment:.bottom){
                     TextField("Ask anything…",text:$model.draft,axis:.vertical).focused($composing).lineLimit(1...5).padding(12).background(.thinMaterial,in:RoundedRectangle(cornerRadius:18))
                     Button{composing=false;if model.busy{model.cancel()}else{listener.stop();model.send()}}label:{Image(systemName:model.busy ? "stop.circle.fill":"arrow.up.circle.fill").font(.system(size:36))}
-                        .disabled(!model.busy && model.draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                        .disabled(model.setupBusy || (!model.busy && model.draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty))
                 }.padding(.horizontal).padding(.bottom,8)
             }
             .background(LinearGradient(colors:[Color(red:0.035,green:0.06,blue:0.12),.black],startPoint:.topLeading,endPoint:.bottomTrailing))
@@ -321,42 +372,53 @@ struct DotOrb:View {
 }
 @MainActor struct ConfigScreen:View {
     @EnvironmentObject var model:DotModel
-    @State private var groq=""
-    @State private var router=""
-    @State private var saved=""
-    private enum Field:Hashable{case name,groq,router}
+    @State private var provider:Brain = .router
+    @State private var key=""
+    @State private var confirmed=false
+    @State private var allowFallback=false
+    private enum Field:Hashable{case name,key}
     @FocusState private var focus:Field?
     var body:some View {
         NavigationStack{Form{
+            Section("Connect free AI"){
+                Text("Choose your provider, paste its full API key, confirm free-only use and connect. If a key is already stored, leave the box empty to test it.").font(.subheadline)
+                Picker("Provider",selection:$provider){ForEach(Brain.allCases){b in Text(b.rawValue).tag(b)}}.disabled(model.setupBusy)
+                Link("Create a free "+(provider == .router ? "OpenRouter":"Groq")+" key",destination:URL(string:provider == .router ? "https://openrouter.ai/keys":"https://console.groq.com/keys")!)
+                SecureField(provider == .router ? "Paste full sk-or- API key":"Paste full gsk_ API key",text:$key).focused($focus,equals:.key).submitLabel(.done).onSubmit{focus=nil}.textInputAutocapitalization(.never).autocorrectionDisabled()
+                PasteButton(payloadType:String.self){strings in if let value=strings.first{key=value;focus=nil}}.disabled(model.setupBusy)
+                Text(model.connectionHint(provider)).font(.caption).foregroundStyle(.secondary).id(model.keyRevision)
+                Toggle("Allow protected app storage if Keychain fails",isOn:$allowFallback)
+                Text("Optional for sideloaded builds. Uses the app's iOS file protection, excluded from backup; never exported. Keychain is preferred.").font(.caption).foregroundStyle(.secondary)
+                Toggle("I confirm this is a free-only account and allow cloud chat",isOn:$confirmed).disabled(model.setupBusy)
+                Text("Use a $0 OpenRouter key cap and no billing/auto top-up. Connecting tests one free reply. Future cloud chats send the question and recent chat context to the enabled provider(s); memory optional.").font(.caption)
+                Button{
+                    focus=nil
+                    if model.connect(provider,key:key,consented:confirmed,allowFallback:allowFallback){key=""}
+                }label:{Label(model.setupBusy ? "Testing…" : "Connect and test free AI",systemImage:model.setupBusy ? "hourglass":"checkmark.circle").frame(maxWidth:.infinity)}.buttonStyle(.borderedProminent).disabled(!confirmed||model.setupBusy||model.busy)
+                if !model.setupResult.isEmpty{Text(model.setupResult).font(.callout).foregroundStyle(.cyan).textSelection(.enabled)}
+                if model.setupBusy{ProgressView()}
+                if model.available(provider){Button("Go to Dot"){focus=nil;model.selectedTab=0}}
+            }
             Section("Personal AI"){
                 TextField("Assistant name",text:$model.name).focused($focus,equals:.name).submitLabel(.done).onSubmit{focus=nil}
                 Picker("Preferred brain",selection:$model.preferred){ForEach(Brain.allCases){b in Text(b.rawValue).tag(b.rawValue)}}
                 Toggle("Read answers aloud",isOn:$model.speak)
             }
-            Section("Zero-cost cloud access"){
-                Text("No paid services, no payment details, no automatic upgrades. Use only API keys from accounts with no paid billing enabled. Local daily request caps are conservative; provider quotas may be lower.").font(.caption).foregroundStyle(.secondary)
-                Toggle("Allow sending chat to configured cloud AIs",isOn:$model.cloudConsent)
+            Section("Connection status & privacy"){
+                ForEach(Brain.allCases){b in
+                    VStack(alignment:.leading){Text(b.rawValue).font(.headline);Text(model.connectionHint(b)).font(.caption);Text("\(model.remaining(b)) local requests left today").font(.caption).foregroundStyle(.secondary)}
+                }
+                Toggle("Allow sending chat to configured cloud AIs",isOn:$model.cloudConsent).disabled(model.setupBusy)
+                Toggle("Groq free-only account",isOn:$model.groqFree).disabled(model.setupBusy)
+                Toggle("OpenRouter free-only account",isOn:$model.routerFree).disabled(model.setupBusy)
                 Toggle("Include relevant local memories",isOn:$model.memoryContext)
-                Text("When enabled, a question and recent chat context are sent to your selected provider, and may be sent to the other enabled provider if the first fails. Memory is opt-in. An attached text file is sent only with the next cloud request. Check each provider's data policy; do not share secrets.").font(.caption)
-                Link("Get a free Groq API key",destination:URL(string:"https://console.groq.com/keys")!)
-                SecureField("Groq key (device Keychain)",text:$groq).focused($focus,equals:.groq).submitLabel(.done).onSubmit{focus=nil}.textInputAutocapitalization(.never).autocorrectionDisabled()
-                Toggle("I confirm Groq is a free-only account",isOn:$model.groqFree)
-                Button("Save Groq key"){focus=nil;if Vault.save(.groq,groq){groq="";saved="Groq key saved locally"}else{saved="Keychain save failed"}}.disabled(groq.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
-                Text("Groq: \(model.remaining(.groq)) local requests remaining today · "+(Vault.load(.groq).isEmpty ? "no key":"key stored")).font(.caption)
-                Link("Get a free OpenRouter API key",destination:URL(string:"https://openrouter.ai/keys")!)
-                SecureField("OpenRouter key (device Keychain)",text:$router).focused($focus,equals:.router).submitLabel(.done).onSubmit{focus=nil}.textInputAutocapitalization(.never).autocorrectionDisabled()
-                Toggle("I confirm OpenRouter is a free-only account",isOn:$model.routerFree)
-                Button("Save OpenRouter key"){focus=nil;if Vault.save(.router,router){router="";saved="OpenRouter key saved locally"}else{saved="Keychain save failed"}}.disabled(router.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
-                Text("OpenRouter: \(model.remaining(.router)) local requests remaining today · "+(Vault.load(.router).isEmpty ? "no key":"key stored")).font(.caption)
-                if !saved.isEmpty{Text(saved).foregroundStyle(.cyan).font(.caption)}
+                Text("No paid fallbacks, no automatic upgrades. Voice is local when supported. Chat and memory use protected app storage; API keys never appear in notebook exports.").font(.caption)
+                Button("Forget Groq key",role:.destructive){model.forget(.groq)}.disabled(model.setupBusy)
+                Button("Forget OpenRouter key",role:.destructive){model.forget(.router)}.disabled(model.setupBusy)
+                Text("Thompson Dot 1.0.2 · Independent build").font(.caption).foregroundStyle(.secondary)
             }
-            Section("Privacy"){
-                Text("Keychain stores keys on this device. Notebook uses iOS file protection and is excluded from backup. Voice input requires an available on-device speech recogniser; 20-second foreground sessions only. No always-on listening, background AI or external app control.").font(.caption)
-                Button("Forget Groq key",role:.destructive){_ = Vault.save(.groq,"");model.groqFree=false;saved="Groq key removed"}
-                Button("Forget OpenRouter key",role:.destructive){_ = Vault.save(.router,"");model.routerFree=false;saved="OpenRouter key removed"}
-                Text("Notebook export contains local conversations, notes and tasks. No API keys. Keep exports private.").font(.caption)
-                Text("Thompson Dot 1.0.1 · Independent build").font(.caption).foregroundStyle(.secondary)
-            }
-        }.scrollDismissesKeyboard(.interactively).navigationTitle("Settings").toolbar{ToolbarItemGroup(placement:.keyboard){Spacer();Button("Done"){focus=nil}}}.onDisappear{focus=nil}}
+        }.scrollDismissesKeyboard(.interactively).navigationTitle("Settings").toolbar{ToolbarItemGroup(placement:.keyboard){Spacer();Button("Done"){focus=nil}}}.onDisappear{focus=nil}
+            .onChange(of:provider){_ in key="";confirmed=false;model.setupResult=""}
+        }
     }
 }

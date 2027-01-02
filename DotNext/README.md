@@ -14,3 +14,6 @@ CI tests arithmetic, bounded free-only policy, quota reset, selective memory and
 
 ## 1.0.1
 Keyboard dismisses after sending, saving keys or memory, adding tasks, calculation, tapping chat content, scrolling or using Done. Blank API-key save buttons are disabled; use Forget Key deliberately. Same bundle ID and storage keys.
+
+## 1.0.2
+Guided Connect and test: store full key, confirm free-only cloud use, perform read-only key/account metadata check and one small free reply. Specific setup errors and masked-key rejection; no secrets shown or logged. Optional explicitly enabled sideload fallback uses iOS complete file protection in separate app container directory excluded from backup; Keychain preferred. No key exports. Same bundle ID.

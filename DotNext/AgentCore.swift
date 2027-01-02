@@ -67,6 +67,11 @@ struct Notebook: Codable {
     mutating func recordUsage(_ brain: Brain,_ tokens: Int) { usedTokens[brain.keyName,default:0] += min(40_000,max(0,tokens)) }
 }
 enum AgentCore {
+    static func validKey(_ value:String,for brain:Brain)->Bool {
+        let key=value.trimmingCharacters(in:.whitespacesAndNewlines)
+        return key.hasPrefix(brain == .router ? "sk-or-" : "gsk_") && key.count>=20 && key.count<=512 && !key.contains(where:{$0.isWhitespace || $0.isNewline}) && !key.contains("…") && !key.contains("*") && !key.contains("•")
+    }
+
     static func bounded(_ s: String,_ cap: Int=8000) -> String { String(s.trimmingCharacters(in:.whitespacesAndNewlines).prefix(cap)) }
     static func terms(_ s: String) -> Set<String> {
         Set(s.lowercased().split { !$0.isLetter && !$0.isNumber }.filter {$0.count>2}.map(String.init))

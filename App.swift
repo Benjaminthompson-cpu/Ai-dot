@@ -119,6 +119,13 @@ struct ChatView: View {
     private var chatList: some View {
                 ScrollViewReader { proxy in
                     ScrollView {
+                        if messages.isEmpty {
+                            VStack(spacing: 6) {
+                                Text("Hello").font(.largeTitle.weight(.semibold))
+                                Text("What can I help with?").foregroundStyle(.secondary)
+                            }
+                            .padding(.top, 40)
+                        }
                         ForEach(messages) { m in
                             VStack(alignment: m.mine ? .trailing : .leading) {
                                 Bubble(message: m, typeOut: m.id == fresh)
@@ -136,40 +143,68 @@ struct ChatView: View {
     }
 
     @ViewBuilder private var controls: some View {
+        if ear.listening { Text(ear.partial.isEmpty ? "Listening…" : ear.partial).font(.footnote).foregroundStyle(.secondary) }
+        if !ear.problem.isEmpty { Text(ear.problem).font(.footnote).foregroundStyle(.red) }
+        if !photoText.isEmpty { Label("Photo added", systemImage: "photo").font(.footnote) }
+        chips
+        inputBar
+    }
+
+    private var chips: some View {
+        HStack(spacing: 8) {
+            Menu {
                 Picker("AI", selection: $engine) {
                     ForEach(["Auto", "Server", "Apple", "Groq", "OpenRouter"], id: \.self) { Text($0) }
                 }
-                .pickerStyle(.segmented)
-                .padding(.horizontal)
-                .disabled(parallel)
-                Toggle("Web search (Server)", isOn: $webSearch)
-                    .padding(.horizontal)
-                Picker("Run", selection: $parallel) {
-                    Text("Single").tag(false)
-                    Text("Parallel").tag(true)
-                }
-                .pickerStyle(.segmented)
-                .padding(.horizontal)
-                Toggle("Listen for \"Hey \(dotName)\"", isOn: $handsFree)
-                    .padding(.horizontal)
-                    .onChange(of: handsFree) { if handsFree { speak = true } else { ear.stop() } }
-                if ear.listening { Text(ear.partial.isEmpty ? "Listening…" : ear.partial).font(.caption) }
-                if !ear.problem.isEmpty { Text(ear.problem).font(.caption).foregroundStyle(.red) }
-                if !photoText.isEmpty { Text("Photo text added. Ask about it.").font(.caption) }
-                HStack {
-                    Button {
-                        if ear.listening { ear.finish() } else {
-                            voice.stopSpeaking(at: .immediate)
-                            speak = true
-                            ear.start()
-                        }
-                    } label: { Image(systemName: ear.listening ? "stop.circle.fill" : "mic.fill").font(.title2) }
-                    .disabled(busy || handsFree)
-                    PhotosPicker(selection: $photo, matching: .images) { Image(systemName: "photo").font(.title2) }
-                    TextField("Ask \(dotName)", text: $input, axis: .vertical).textFieldStyle(.roundedBorder).focused($typing)
-                    Button("Send") { send() }.disabled(busy || input.isEmpty)
-                }
-                .padding()
+                Toggle("Ask all at once", isOn: $parallel)
+            } label: {
+                Label(parallel ? "All AIs" : engine, systemImage: "sparkles")
+            }
+            .buttonStyle(.glass)
+            Toggle(isOn: $webSearch) { Label("Web", systemImage: "globe") }
+                .toggleStyle(.button)
+                .buttonStyle(.glass)
+            Toggle(isOn: $handsFree) { Label("Hey \(dotName)", systemImage: "waveform") }
+                .toggleStyle(.button)
+                .buttonStyle(.glass)
+                .onChange(of: handsFree) { if handsFree { speak = true } else { ear.stop() } }
+        }
+        .font(.footnote.weight(.medium))
+        .lineLimit(1)
+    }
+
+    private var inputBar: some View {
+        HStack(alignment: .bottom, spacing: 12) {
+            PhotosPicker(selection: $photo, matching: .images) { Image(systemName: "plus").font(.title3) }
+                .padding(.bottom, 4)
+            TextField("Ask \(dotName)", text: $input, axis: .vertical)
+                .lineLimit(1...5)
+                .focused($typing)
+                .padding(.vertical, 5)
+            Button { mainButton() } label: {
+                Image(systemName: ear.listening ? "stop.circle.fill" : input.isEmpty ? "mic.circle.fill" : "arrow.up.circle.fill")
+                    .font(.system(size: 32))
+            }
+            .disabled(busy || (handsFree && input.isEmpty))
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .glassEffect(.regular, in: .rect(cornerRadius: 26))
+        .padding(.horizontal)
+        .padding(.bottom, 8)
+    }
+
+    // One button: send when there is text, otherwise talk
+    func mainButton() {
+        if ear.listening {
+            ear.finish()
+        } else if input.isEmpty {
+            voice.stopSpeaking(at: .immediate)
+            speak = true
+            ear.start()
+        } else {
+            send()
+        }
     }
 
     private var screen: some View {
@@ -199,9 +234,9 @@ struct ChatView: View {
                     Button("Done") { UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) }
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                Button("New chat") { messages = []; saved = Data() }.disabled(busy)
-                Button("Settings") { showSettings = true }
-                Menu("More") {
+                Button("New chat", systemImage: "square.and.pencil") { messages = []; saved = Data() }.disabled(busy)
+                Button("Settings", systemImage: "gearshape") { showSettings = true }
+                Menu("More", systemImage: "ellipsis.circle") {
                     Button("Ideas") { showIdeas = true }
                     Button("Personalise") { showLook = true }
                     Button("Memory") { showMemory = true }
@@ -213,7 +248,7 @@ struct ChatView: View {
                     Button("Play a quiz") { play("Quiz me. Ask one general knowledge question at a time and mark my answer.") }
                     Button("Word game") { play("Let's play a word chain. Each word starts with the last letter of the previous one. You go first.") }
                 }
-                Button(speak ? "Voice on" : "Voice off") {
+                Button("Voice", systemImage: speak ? "speaker.wave.2.fill" : "speaker.slash") {
                     speak.toggle()
                     if !speak { voice.stopSpeaking(at: .immediate) }
                 }

@@ -1,0 +1,79 @@
+name: Free Duo screen controller IPA
+on:
+  push:
+    branches: [duo-screen]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ipa:
+    runs-on: xcode-27
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: anandx/skydive-ios
+          ref: 42217f274467e1bb375b81fd816a3a921d20c469
+          path: native-source
+          persist-credentials: false
+      - name: Prepare and validate Duo derivative
+        run: |
+          set -euo pipefail
+          python3 DuoScreen/prepare_duo.py native-source
+          git -C native-source diff --check
+          test "$(git -C native-source rev-parse HEAD)" = 42217f274467e1bb375b81fd816a3a921d20c469
+          ! grep -q 'api.openai.com/v1/responses' native-source/Examples/CellUseDemo/GlideAgent.swift
+          grep -F 'SKYPHONE_FEEDBACK_ENABLED = NO' native-source/Config/Project.xcconfig
+          grep -F 'PROBE_BUNDLE_ID = uk.thompson.duo.screen' native-source/Config/Project.xcconfig
+      - name: Prepare free native compiler tools
+        run: |
+          set -euo pipefail
+          command -v xcodegen || brew install xcodegen
+          command -v rg || brew install ripgrep
+          if ! command -v rustup; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup-init.sh
+            sh /tmp/rustup-init.sh -y --profile minimal --no-modify-path
+          fi
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Compile native developer-paired screen control
+        working-directory: native-source
+        run: |
+          set -euo pipefail
+          bash Scripts/build-macos.sh
+          bash Scripts/test-pairing-label.sh
+      - name: Verify unsigned bundle and extensions
+        run: |
+          set -euo pipefail
+          mkdir -p Out
+          cp native-source/.build/cell-use-demo-unsigned.ipa Out/Duo-1.0.0-unsigned.ipa
+          python3 - <<'PY'
+          import zipfile,plistlib
+          with zipfile.ZipFile("Out/Duo-1.0.0-unsigned.ipa") as z:
+              assert z.testzip() is None
+              root="Payload/CellUseDemo.app/"
+              main=plistlib.loads(z.read(root+"Info.plist"))
+              assert main["CFBundleIdentifier"]=="uk.thompson.duo.screen",main["CFBundleIdentifier"]
+              assert main["CFBundleDisplayName"]=="Duo"
+              assert main["CFBundleShortVersionString"]=="1.0.0"
+              ids=[]
+              for item in z.namelist():
+                  if item.startswith(root+"PlugIns/") and item.endswith(".appex/Info.plist"):
+                      info=plistlib.loads(z.read(item));ids.append(info["CFBundleIdentifier"])
+              assert "uk.thompson.duo.screen.tunnel" in ids and "uk.thompson.duo.screen.activity" in ids,ids
+              print("Verified main bundle, tunnel and Live Activity:",ids)
+          PY
+          shasum -a 256 Out/Duo-1.0.0-unsigned.ipa
+          cp native-source/Config/SkyPhone.entitlements Out/Duo-host.entitlements
+          cp native-source/Templates/EmbeddedTunnel/Tunnel.entitlements Out/Duo-tunnel.entitlements
+          cp DuoScreen/README.md Out/README.md
+          cp native-source/LICENSE Out/LICENSE
+          cp native-source/NOTICE Out/NOTICE
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Duo-1.0.0-unsigned
+          path: Out/
+          if-no-files-found: error
+          retention-days: 14

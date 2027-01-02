@@ -1,0 +1,89 @@
+name: Free Duo Local visual controller IPA
+on:
+  push:
+    branches: [duo-local]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ipa:
+    runs-on: xcode-27
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: PallavAg/mobile-dive
+          ref: bef38f141ced1b81f2e3dc215d571140e64e5d50
+          path: native-local
+          persist-credentials: false
+      - name: Prepare local-only derivative
+        run: |
+          set -euo pipefail
+          python3 DuoLocal/prepare_local.py native-local
+          git -C native-local diff --check
+          grep -F 'get { .phone }' native-local/iOS/App/Brain.swift
+          grep -F 'Duo has no paid or cloud AI provider.' native-local/iOS/App/RouterCall.swift
+      - name: Set up free native tools
+        run: |
+          set -euo pipefail
+          command -v xcodegen || brew install xcodegen
+          if ! command -v rustup; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup-init.sh
+            sh /tmp/rustup-init.sh -y --profile minimal --no-modify-path
+          fi
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          rustup toolchain install 1.95.0 --profile minimal
+          rustup target add --toolchain 1.95.0 aarch64-apple-ios
+          xcrun -find metal || xcodebuild -downloadComponent MetalToolchain
+      - name: Native source preparation
+        working-directory: native-local
+        run: |
+          export RUSTUP_TOOLCHAIN=1.95.0
+          FLIGHT_FETCH_LOCKED=1 bash Tools/prepare.sh
+      - name: Compile unsigned iPhone device app
+        working-directory: native-local/build/TestFlight/src
+        run: |
+          set -euo pipefail
+          xcodebuild -project MobileDive.xcodeproj -scheme MobileDive -configuration Release -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/DuoBuild" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" -skipMacroValidation build
+      - name: Validate and package
+        run: |
+          set -euo pipefail
+          APP="$RUNNER_TEMP/DuoBuild/Build/Products/Release-iphoneos/MobileDive.app"
+          test -d "$APP"
+          test "$( /usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Info.plist")" = uk.thompson.duo.local
+          test "$( /usr/libexec/PlistBuddy -c 'Print CFBundleDisplayName' "$APP/Info.plist")" = Duo
+          mkdir -p Out/Payload
+          ditto "$APP" Out/Payload/MobileDive.app
+          (cd Out && zip -qry DuoLocal-1.0-unsigned.ipa Payload)
+          rm -rf Out/Payload
+          python3 - <<'PY'
+          import zipfile,plistlib
+          with zipfile.ZipFile("Out/DuoLocal-1.0-unsigned.ipa") as z:
+              assert z.testzip() is None
+              found=[]
+              for n in z.namelist():
+                  if "/PlugIns/" in n and n.endswith(".appex/Info.plist"):
+                      found.append(plistlib.loads(z.read(n))["CFBundleIdentifier"])
+              assert "uk.thompson.duo.local.route" in found and "uk.thompson.duo.local.Controls" in found,found
+              print("Verified app and extensions:",found)
+          PY
+          shasum -a 256 Out/DuoLocal-1.0-unsigned.ipa
+          cp DuoLocal/README.md Out/README.md
+          cp native-local/LICENSE Out/LICENSE
+          cp native-local/NOTICE Out/NOTICE
+          cp native-local/iOS/Flight.entitlements Out/Duo-route.entitlements
+          cp native-local/build/TestFlight/src/MobileDive.entitlements Out/Duo-host.entitlements
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DuoLocal-1.0-unsigned
+          path: Out/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Run isolated upstream device policy checks
+        working-directory: native-local
+        run: |
+          bash Tests/Flight/policy.sh
+          bash Tests/Flight/Screens.sh

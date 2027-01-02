@@ -93,6 +93,7 @@ struct ChatView: View {
     @State private var showIdeas = false
     @State private var showLook = false
     @State private var showMemory = false
+    @AppStorage("webSearch") private var webSearch = false
     @AppStorage("useCalendar") private var useCalendar = false
     @State private var showLive = false
     @AppStorage("parallel") private var parallel = false
@@ -141,6 +142,8 @@ struct ChatView: View {
                 .pickerStyle(.segmented)
                 .padding(.horizontal)
                 .disabled(parallel)
+                Toggle("Web search (Server)", isOn: $webSearch)
+                    .padding(.horizontal)
                 Picker("Run", selection: $parallel) {
                     Text("Single").tag(false)
                     Text("Parallel").tag(true)

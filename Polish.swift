@@ -106,7 +106,12 @@ extension AI {
             guard address.hasPrefix("https://"), URL(string: address) != nil, !password.isEmpty else {
                 throw Failure(errorDescription: "Add your server address and password in Settings")
             }
-            return try await online(url: address, key: password, model: "server", system: system, history: history)
+            var asked = history
+            if UserDefaults.standard.bool(forKey: "webSearch"), let last = asked.last, last.mine,
+               !last.text.lowercased().hasPrefix("search") {
+                asked[asked.count - 1] = Msg(mine: true, text: "search " + last.text)
+            }
+            return try await online(url: address, key: password, model: "server", system: system, history: asked)
         }
         let groq = name == "Groq"
         let key = Keys.load(name)

@@ -93,6 +93,24 @@ struct PhonePicker:UIViewControllerRepresentable {
         }
     }
 }
+@MainActor final class DialogueSpeaker:NSObject,ObservableObject,AVSpeechSynthesizerDelegate {
+    private let synth=AVSpeechSynthesizer()
+    private var utterance:AVSpeechUtterance?
+    private var completion:(()->Void)?
+    override init(){super.init();synth.delegate=self}
+    func speak(_ words:String,then:(()->Void)?=nil){
+        stop()
+        let u=AVSpeechUtterance(string:words);u.voice=AVSpeechSynthesisVoice(language:"en-GB");u.rate=0.49
+        utterance=u;completion=then;synth.speak(u)
+    }
+    func stop(){completion=nil;utterance=nil;synth.stopSpeaking(at:.immediate)}
+    nonisolated func speechSynthesizer(_ synthesizer:AVSpeechSynthesizer,didFinish utterance:AVSpeechUtterance){
+        DispatchQueue.main.async { [weak self] in
+            guard let self,self.utterance===utterance else{return}
+            let action=self.completion;self.utterance=nil;self.completion=nil;action?()
+        }
+    }
+}
 @main @MainActor struct ThompsonVoiceApp:App {
     var body:some Scene{WindowGroup{VoiceHome().preferredColorScheme(.dark)}}
 }
@@ -108,10 +126,17 @@ struct PhonePicker:UIViewControllerRepresentable {
     @State private var status="Ready for a complete sentence."
     @State private var plan:VoiceAction?
     @State private var context:SearchContext?
-    @State private var pendingApproval=false
     @State private var voiceModeApproval=false
-    @State private var spokenFeedback=false
-    @State private var synthesizer=AVSpeechSynthesizer()
+    @AppStorage("voice.conversationSpoken") private var spokenFeedback=true
+    @AppStorage("voice.dialogue") private var handsFreeDialogue=true
+    @AppStorage("voice.autoSearch") private var autoSearch=false
+    @StateObject private var speaker=DialogueSpeaker()
+    @State private var conversation:[VoiceTurn]=[]
+    @State private var thinking=false
+    @State private var thinkingTask:Task<Void,Never>?
+    @State private var generation=UUID()
+    @State private var dialogueDeadline=Date.distantPast
+    @State private var followupBudget=0
     @State private var results:[YouTubeVideo]=[]
     @State private var busy=false
     @State private var searchTask:Task<Void,Never>?
@@ -135,27 +160,25 @@ struct PhonePicker:UIViewControllerRepresentable {
         }.tint(aqua)
         .onChange(of:voice.finished){value in
             guard !value.isEmpty else{return}
-            if voiceModeApproval{
-                voiceModeApproval=false
-                let answer=VoiceCore.normalize(value).trimmingCharacters(in:.punctuationCharacters)
-                if ["confirm","open draft","run shortcut","open search","go ahead"].contains(answer),plan != nil {execute()}
-                else{status="Confirmation not recognised. Nothing was opened."}
-            }else{command=value;interpret()}
+            voiceModeApproval=false
+            if plan != nil && VoiceConversation.approval(value){execute()}
+            else if VoiceConversation.cancellation(value){cancelDialogue()}
+            else{command=value;interpret()}
         }
         .onChange(of:voice.error){value in if !value.isEmpty{status=value;voiceModeApproval=false}}
         .onChange(of:scenePhase){phase in
-            if phase != .active{voice.stop();voiceModeApproval=false;if phase == .background{searchTask?.cancel()}}
-            else if autoForeground && tab==0 && plan==nil && !busy {startAfterActivation()}
+            if phase != .active{voice.stop();speaker.stop();voiceModeApproval=false;followupBudget=0;if phase == .background{searchTask?.cancel();cancelThinking()}}
+            else if autoForeground && tab==0 && plan==nil && !busy && !thinking {startAfterActivation()}
         }
         .onAppear{if autoForeground{startAfterActivation()}}
-        .onChange(of:tab){_ in voice.stop();voiceModeApproval=false}
+        .onChange(of:tab){_ in voice.stop();speaker.stop();voiceModeApproval=false;followupBudget=0;cancelThinking()}
         .onReceive(NotificationCenter.default.publisher(for:ProcessInfo.thermalStateDidChangeNotification)){_ in
-            if ProcessInfo.processInfo.thermalState != .nominal{voice.stop();searchTask?.cancel();status="Paused until your iPhone cools."}
+            if ProcessInfo.processInfo.thermalState != .nominal{voice.stop();speaker.stop();searchTask?.cancel();cancelThinking();followupBudget=0;status="Paused until your iPhone cools."}
         }
     }
     private func startAfterActivation(){
         DispatchQueue.main.asyncAfter(deadline:.now()+0.7){
-            guard autoForeground,scenePhase == .active,tab==0,plan==nil,!voice.active,!busy else{return}
+            guard autoForeground,scenePhase == .active,tab==0,plan==nil,!voice.active,!busy,!thinking else{return}
             listen()
         }
     }
@@ -179,18 +202,26 @@ struct PhonePicker:UIViewControllerRepresentable {
                     Circle().fill(LinearGradient(colors:[.cyan,.blue,.indigo,.black],startPoint:.topLeading,endPoint:.bottomTrailing)).frame(width:99,height:99).shadow(color:aqua.opacity(0.45),radius:20)
                     Image(systemName:voice.active ? "waveform":"mic.fill").font(.system(size:38,weight:.semibold)).foregroundStyle(.white)
                 }.accessibilityHidden(true)
-                Text(voice.active ? "Listening…":"Speak naturally").font(.system(.title2,design:.rounded).bold())
-                Text("One sentence. One reviewed action.").font(.subheadline).foregroundStyle(.secondary)
-                Button{if voice.active{voice.finish()}else{listen()}}label:{Label(voice.active ? "Stop and review":"Listen",systemImage:voice.active ? "stop.circle.fill":"mic.circle.fill").font(.headline).frame(maxWidth:.infinity).padding(.vertical,8)}.buttonStyle(.borderedProminent).disabled(busy)
-                if voice.active{Button("Cancel listening"){voice.stop();voiceModeApproval=false;status="Listening cancelled."}.buttonStyle(.bordered).tint(.secondary)}
+                Text(voice.active ? "Listening…":thinking ? "Understanding…":"Speak naturally").font(.system(.title2,design:.rounded).bold())
+                Text(VoiceLocalAI.ready ? "On-device conversational AI · ready":"Apple Intelligence not ready · basic mode").font(.subheadline).foregroundStyle(.secondary)
+                Button{if voice.active{voice.finish()}else{listen()}}label:{Label(voice.active ? "Stop and review":"Listen",systemImage:voice.active ? "stop.circle.fill":"mic.circle.fill").font(.headline).frame(maxWidth:.infinity).padding(.vertical,8)}.buttonStyle(.borderedProminent).disabled(busy||thinking)
+                if voice.active{Button("Cancel listening"){voice.stop();speaker.stop();voiceModeApproval=false;followupBudget=0;status="Listening cancelled."}.buttonStyle(.bordered).tint(.secondary)}
                 if voice.active && !voice.partial.isEmpty{Text(voice.partial).font(.callout).foregroundStyle(.white)}
             }.frame(maxWidth:.infinity).padding(18).background(.ultraThinMaterial,in:RoundedRectangle(cornerRadius:26))
             card("Command",icon:"text.bubble"){
                 TextField("Speak or type your request",text:$command,axis:.vertical).textFieldStyle(.roundedBorder).focused($inputFocus).lineLimit(2...5).disabled(voice.active)
-                Button("Understand request"){interpret()}.buttonStyle(.borderedProminent).disabled(command.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty||voice.active||busy)
+                Button("Talk to Voice"){dialogueDeadline=Date().addingTimeInterval(75);followupBudget=2;interpret()}.buttonStyle(.borderedProminent).disabled(command.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty||voice.active||busy||thinking)
+                if thinking{ProgressView("Thinking on your iPhone…");Button("Stop thinking"){cancelThinking();status="Stopped."}}
                 Text(status).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
                 if !store.failure.isEmpty{Text(store.failure).font(.caption).foregroundStyle(.orange)}
             }
+            if !conversation.isEmpty{card("Conversation",icon:"bubble.left.and.bubble.right.fill"){
+                ForEach(Array(conversation.suffix(6).enumerated()),id:\.offset){_,turn in
+                    VStack(alignment:.leading,spacing:4){Text(turn.role=="user" ? "YOU":"VOICE").font(.caption2.bold()).foregroundStyle(aqua);Text(turn.text).font(.callout)}
+                        .padding(10).frame(maxWidth:.infinity,alignment:.leading).background(.white.opacity(0.055),in:RoundedRectangle(cornerRadius:12))
+                }
+                Button("Clear conversation"){cancelDialogue();conversation=[];context=nil;results=[];command="";status="Conversation cleared."}.buttonStyle(.bordered)
+            }}
             if let plan{review(plan)}
             if busy{ProgressView("Searching public YouTube metadata…");Button("Cancel search"){searchTask?.cancel();busy=false}.buttonStyle(.bordered)}
             if !results.isEmpty{card("Latest YouTube results",icon:"play.rectangle.fill"){
@@ -205,24 +236,82 @@ struct PhonePicker:UIViewControllerRepresentable {
                 Text(context.query).font(.headline);Text("Say “now refine search to newest videos” after returning to Voice.").font(.caption).foregroundStyle(.secondary)
                 Button("Clear search context"){self.context=nil;results=[];status="Search context cleared."}
             }}
-            card("Try saying",icon:"sparkles"){
-                ForEach(["Open WhatsApp and text Alex (how are you?)","Open YouTube and search coding videos","Now refine search to newest videos","Run open camera"],id:\.self){example in Button{command=example;interpret()}label:{HStack{Text(example).multilineTextAlignment(.leading);Spacer();Image(systemName:"arrow.up.left")}}.buttonStyle(.bordered)}
+            card("Talk in your own words",icon:"sparkles"){
+                ForEach(["Could you let Alex know I’m running late?","I fancy watching coding tutorials on YouTube","Actually, find me something much newer","Can you turn the torch on?"],id:\.self){example in Button{command=example;dialogueDeadline=Date().addingTimeInterval(75);followupBudget=2;interpret()}label:{HStack{Text(example).multilineTextAlignment(.leading);Spacer();Image(systemName:"arrow.up.left")}}.buttonStyle(.bordered)}
             }
             Text("Speech stays on-device. Other apps open using supported links or your approved Shortcuts; this app cannot operate their screens or silently send messages.").font(.caption).foregroundStyle(.secondary)
         }
     }
     private func listen(){
-        voiceModeApproval=false;pendingApproval=false;plan=nil;status="Speak your command; nothing will execute automatically.";inputFocus=false;voice.start()
+        guard !thinking,!busy else{return}
+        speaker.stop();voiceModeApproval=false;status="Talk naturally. Ask or correct me in your own words.";inputFocus=false
+        dialogueDeadline=Date().addingTimeInterval(75);followupBudget=2
+        voice.start()
     }
-    private func speak(_ message:String){
+    private func cancelThinking(){
+        generation=UUID();thinkingTask?.cancel();thinkingTask=nil;thinking=false
+    }
+    private func cancelDialogue(){
+        cancelThinking();voice.stop();speaker.stop();followupBudget=0;voiceModeApproval=false;plan=nil;status="Cancelled. Nothing else opened."
+    }
+    private func addTurn(_ role:String,_ words:String){
+        conversation.append(VoiceTurn(role:role,text:String(words.prefix(1000))))
+        conversation=Array(conversation.suffix(8))
+    }
+    private func say(_ words:String,follow:Bool=false){
         guard spokenFeedback else{return}
-        synthesizer.stopSpeaking(at:.immediate)
-        let u=AVSpeechUtterance(string:message);u.voice=AVSpeechSynthesisVoice(language:"en-GB");u.rate=0.48;synthesizer.speak(u)
+        speaker.speak(words,then:follow ? {
+            guard handsFreeDialogue,scenePhase == .active,tab==0,!voice.active,!thinking,!busy,followupBudget>0,Date()<dialogueDeadline,ProcessInfo.processInfo.thermalState == .nominal else{return}
+            followupBudget-=1
+            voice.start()
+        }:nil)
     }
     private func interpret(){
-        inputFocus=false;plan=nil;pendingApproval=false;results=[]
-        do{plan=try VoiceCore.parse(command,contacts:store.data.contacts,routines:store.data.routines,context:context);status="Understood. Review the exact action below.";speak("I understood. Review the action and confirm.")}
-        catch{status=error.localizedDescription;speak("I need a little more information.")}
+        inputFocus=false;guard !thinking,!busy else{return}
+        if plan != nil && VoiceConversation.approval(command){execute();return}
+        if VoiceConversation.cancellation(command){cancelDialogue();return}
+        let utterance=VoiceCore.trim(command);guard !utterance.isEmpty else{return}
+        speaker.stop();results=[]
+        let previous=plan
+        let earlier=conversation
+        let previousSearch:SearchContext?
+        if case .youtube(let search)?=previous{previousSearch=search}else{previousSearch=context}
+        plan=nil
+        addTurn("user",utterance)
+        let ticket=UUID();generation=ticket;thinking=true
+        status=VoiceLocalAI.ready ? "Understanding what you mean with Apple Intelligence…":"Apple Intelligence unavailable; trying basic understanding."
+        thinkingTask=Task{
+            defer{if generation==ticket{thinking=false;thinkingTask=nil}}
+            let decision:ConversationDecision
+            var usedAI=false
+            do {
+                if VoiceLocalAI.ready{
+                    decision=try await VoiceLocalAI.understand(utterance,history:earlier,contacts:store.data.contacts,routines:store.data.routines,youtube:previousSearch,pending:previous);usedAI=true
+                }else{
+                    decision = .proposed(try VoiceCore.parse(utterance,contacts:store.data.contacts,routines:store.data.routines,context:previousSearch))
+                }
+                try Task.checkCancellation()
+                guard generation==ticket,scenePhase == .active else{return}
+                thinking=false
+                switch decision{
+                case .reply(let reply,let ask):
+                    addTurn("assistant",reply);status=reply;say(reply,follow:ask)
+                case .proposed(let action):
+                    plan=action;let proposal=VoiceConversation.summary(action)
+                    addTurn("assistant",proposal)
+                    status=(usedAI ? "Understood your request.":"Basic understanding (Apple Intelligence is not ready).")+" Review or speak a correction."
+                    if autoSearch {
+                        switch action{case .youtube,.webSearch:execute();return;default:break}
+                    }
+                    say(proposal+". Shall I open it? You can say yes or tell me what to change.",follow:true)
+                }
+            }catch{
+                guard generation==ticket,!Task.isCancelled else{return}
+                thinking=false
+                let reply=VoiceLocalAI.ready ? "I couldn't safely interpret that. Could you rephrase it?":error.localizedDescription
+                addTurn("assistant",reply);status=reply;say(reply,follow:true)
+            }
+        }
     }
     private func review(_ action:VoiceAction)->some View{
         card("Review before opening",icon:"checkmark.shield"){
@@ -242,8 +331,8 @@ struct PhonePicker:UIViewControllerRepresentable {
                 LabeledContent("Search",value:"Google");Text(query)
             }
             Button{execute()}label:{Label(actionTitle(action),systemImage:"arrow.right.circle.fill").frame(maxWidth:.infinity)}.buttonStyle(.borderedProminent).disabled(voice.active||busy)
-            Button{voiceModeApproval=true;status="Say “confirm” to open this reviewed action.";voice.start()}label:{Label("Confirm by voice",systemImage:"mic.badge.checkmark")}.buttonStyle(.bordered).disabled(voice.active||busy)
-            Button("Cancel action",role:.cancel){plan=nil;voice.stop();voiceModeApproval=false;status="Cancelled. Nothing opened."}.buttonStyle(.bordered)
+            Button{voiceModeApproval=true;status="Tell me if this is right, or tell me what to change.";speaker.stop();dialogueDeadline=Date().addingTimeInterval(75);followupBudget=2;voice.start()}label:{Label("Reply by voice",systemImage:"mic.badge.checkmark")}.buttonStyle(.bordered).disabled(voice.active||busy)
+            Button("Cancel action",role:.cancel){cancelDialogue()}.buttonStyle(.bordered)
         }
     }
     private func actionTitle(_ action:VoiceAction)->String{
@@ -251,7 +340,7 @@ struct PhonePicker:UIViewControllerRepresentable {
     }
     private func execute(){
         guard let action=plan,scenePhase == .active,!busy else{return}
-        voice.stop();voiceModeApproval=false;plan=nil
+        voice.stop();speaker.stop();followupBudget=0;voiceModeApproval=false;plan=nil;addTurn("assistant","Approved handoff: "+VoiceConversation.summary(action))
         switch action{
         case .message(let contact,let text):
             guard let url=VoiceCore.whatsapp(contact,text) else{status="Invalid message or contact.";return}
@@ -331,7 +420,12 @@ struct PhonePicker:UIViewControllerRepresentable {
         page{
             card("Hands-free activation",icon:"waveform.badge.mic"){
                 Toggle("Listen when Voice comes to foreground",isOn:$autoForeground)
-                Toggle("Spoken status feedback",isOn:$spokenFeedback)
+                Toggle("Spoken conversational replies",isOn:$spokenFeedback)
+                Toggle("Listen again after a reply",isOn:$handsFreeDialogue)
+                Toggle("Open search requests automatically",isOn:$autoSearch)
+                Text("Up to two automatic follow-ups after you start a session; no background mic. Messages and routines always need your explicit approval.").font(.caption).foregroundStyle(.secondary)
+                LabeledContent("Language understanding",value:VoiceLocalAI.ready ? "Apple Intelligence ready":"Basic fallback · enable Apple Intelligence")
+                Text("Free Apple Intelligence interprets the meaning of your words and remembers the recent conversation on this device. No AI key is required.").font(.caption).foregroundStyle(.secondary)
                 Text("Optional foreground microphone sessions last up to 20 seconds. To activate with “Hey Dot” from another app, open iPhone Settings → Accessibility → Vocal Shortcuts, then choose Siri Request and enter “Open Thompson Voice”. Enable foreground listening here. This is a system-assisted wake phrase, not always-on app listening.").font(.caption).foregroundStyle(.secondary)
                 Link("Apple Vocal Shortcuts guide",destination:URL(string:"https://support.apple.com/en-gb/guide/iphone/iph7f242ea2c/ios")!)
                 Link("Apple system Voice Control guide",destination:URL(string:"https://support.apple.com/en-gb/guide/iphone/iph2c21a3c88/27/ios/27")!)
@@ -352,7 +446,7 @@ struct PhonePicker:UIViewControllerRepresentable {
             }
             card("Privacy and limits",icon:"lock.shield"){
                 Text("No transcript history, background recording, arbitrary screen injection, automatic messaging or purchase actions. People and routines remain in protected app storage. External links and Shortcuts only open after your review.").font(.caption).foregroundStyle(.secondary)
-                Text("Thompson Voice 1.0.0 · £0 build").font(.caption.bold())
+                Text("Thompson Voice 1.1.0 · £0 build").font(.caption.bold())
             }
         }
     }

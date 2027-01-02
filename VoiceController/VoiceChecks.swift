@@ -27,6 +27,22 @@ import Foundation
         check(url.host=="wa.me" && url.path=="/447700900000","exact route")
         check(VoiceCore.youtube(SearchContext(query:"coding & Swift",days:7))?.host=="www.youtube.com","fixed search destination")
         check(VoiceCore.shortcut(routine,input:"Hello & +")?.scheme=="shortcuts","fixed shortcut scheme")
+        func decode(_ kind:String,contactName:String="",message:String="",query:String="",days:Int=0,routineName:String="",input:String="",reply:String="")throws->ConversationDecision{
+            let obj:[String:Any]=["kind":kind,"contact":contactName,"message":message,"query":query,"days":days,"routine":routineName,"input":input,"reply":reply]
+            let data=try JSONSerialization.data(withJSONObject:obj)
+            return try VoiceConversation.decode(String(decoding:data,as:UTF8.self),contacts:[contact,long],routines:[routine],youtube:first)
+        }
+        check(try decode("message",contactName:"Alex",message:"I’m on my way") == .proposed(.message(contact,"I’m on my way")),"validated AI proposal")
+        check(try decode("message",contactName:"Al",message:"hello") == .reply("Which saved contact should I use? Add their alias in People if they're not listed.",ask:true),"no invented contact")
+        check(try decode("refineYoutube",days:7) == .proposed(.youtube(SearchContext(query:"coding videos",days:7))),"AI contextual refinement")
+        check(try decode("clarify",reply:"Which person?") == .reply("Which person?",ask:true),"clarifying question")
+        do{_=try decode("execute",routineName:"open camera");fatalError("unsupported action accepted")}catch{}
+        do{_=try decode("youtube",query:"x",days:999);fatalError("invalid date range accepted")}catch{}
+        check(VoiceConversation.approval("Yeah, go for it!"),"natural approval")
+        check(!VoiceConversation.approval("No, go ahead with something else"),"ambiguous approval blocked")
+        check(!VoiceConversation.approval("yes but change the message"),"revision is not approval")
+        let prompt=try VoiceConversation.input(utterance:"Please tell Alex hello",history:[],contacts:[contact],routines:[routine],youtube:first,pending:nil)
+        check(prompt.contains("Alex") && !prompt.contains(contact.phone),"phone numbers excluded from AI input")
         print("Voice command parser, exact aliases, context, messages and safe URL checks passed")
     }
 }

@@ -16,7 +16,7 @@ jobs:
       - name: Test compound commands and URL safety
         working-directory: VoiceController
         run: |
-          swiftc VoiceCore.swift VoiceChecks.swift -o /tmp/ThompsonVoiceChecks
+          swiftc VoiceCore.swift VoiceConversation.swift VoiceChecks.swift -o /tmp/ThompsonVoiceChecks
           /tmp/ThompsonVoiceChecks
       - name: Compile native iPhone app
         working-directory: VoiceController
@@ -29,16 +29,16 @@ jobs:
           set -euo pipefail
           APP=VoiceController/Build/Build/Products/Release-iphoneos/ThompsonVoice.app
           test "$( /usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Info.plist")" = uk.thompson.voice
-          test "$( /usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$APP/Info.plist")" = 1.0.0
+          test "$( /usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$APP/Info.plist")" = 1.1.0
           test -f "$APP/ThompsonVoice"
           lipo -archs "$APP/ThompsonVoice" | grep arm64
           mkdir -p Out/Payload
           cp -R "$APP" Out/Payload/
-          (cd Out && zip -qr ThompsonVoice-1.0.0-unsigned.ipa Payload)
-          unzip -t Out/ThompsonVoice-1.0.0-unsigned.ipa
-          shasum -a 256 Out/ThompsonVoice-1.0.0-unsigned.ipa
+          (cd Out && zip -qr ThompsonVoice-1.1.0-unsigned.ipa Payload)
+          unzip -t Out/ThompsonVoice-1.1.0-unsigned.ipa
+          shasum -a 256 Out/ThompsonVoice-1.1.0-unsigned.ipa
       - uses: actions/upload-artifact@v4
         with:
-          name: ThompsonVoice-1.0.0-unsigned
-          path: Out/ThompsonVoice-1.0.0-unsigned.ipa
+          name: ThompsonVoice-1.1.0-unsigned
+          path: Out/ThompsonVoice-1.1.0-unsigned.ipa
           retention-days: 14

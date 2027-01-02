@@ -9,3 +9,6 @@ Separate personal native iPhone controller, no paid packages. iOS 16+; on-device
 - Contacts/routines/optional key in protected local storage, excluded from backup. Search context is memory-only. No transcript history or external message sending until reviewed handoff.
 
 See Apple Voice Control, Vocal Shortcuts and Shortcuts URL scheme docs, WhatsApp Click to Chat, and Google YouTube Data API search.list docs. Physical installation and app handoff should be tested on the user's device.
+
+## 1.1
+Uses Apple Intelligence Foundation Models locally on supported iOS 26+ devices. The model produces a strictly validated action proposal or a clarifying question, not executable code. Recent in-memory turns, pending proposals and last YouTube search support natural follow-ups; only exact saved contact/routine aliases may be resolved. Phone numbers and API keys are not provided to the model. Two bounded spoken follow-up sessions after an explicit listening session, optional spoken replies and automatic search opening. Messages and user routines still need explicit approval; WhatsApp still presents a draft for the user to send. Unsupported system controls remain unavailable without a user-configured Shortcut. If Apple Intelligence isn't ready, basic parsing is available and labelled.

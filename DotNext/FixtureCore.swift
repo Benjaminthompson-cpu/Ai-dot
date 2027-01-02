@@ -247,8 +247,13 @@ enum FixtureCore {
         if mode == .live {
             // Never call an old final result live. A completed fixture today is a separately labelled fallback.
             let recent=lines(mode:.latestResult,clubs:clubs,all:all,teams:teams,fixtures:fixtures,now:now,scope:scope,limit:1)
-            return subjectLine+": no live or provisional score is reported"+dateLabel+"."
-                +(recent.isEmpty ? "" : "\nLatest completed Premier League result"+dateLabel+":"+recent.joined())+suffix
+            var answer=subjectLine+": no live or provisional score is reported"+dateLabel+"."
+            if !recent.isEmpty {
+                answer += "\nLatest completed Premier League result"+dateLabel+":"
+                answer += recent.joined()
+            }
+            answer += suffix
+            return answer
         }
         let none=mode == .upcoming ? "no confirmed future kickoff returned" : "no completed match with a verified final score returned"
         return subjectLine+": "+none+dateLabel+"."+suffix

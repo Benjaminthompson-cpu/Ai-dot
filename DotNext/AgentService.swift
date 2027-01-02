@@ -133,7 +133,7 @@ enum DotService {
         let usage=obj?["usage"] as? [String:Any]
         return (AgentCore.bounded(raw,12000), usage?["total_tokens"] as? Int ?? 2000)
     }
-    // Official Fantasy Premier League public endpoints, only for a matching fixture question.
+    // Official Fantasy Premier League public endpoints, only for a recognized league match request.
     // No user query, key, account information, or personal data is sent to either endpoint.
     static func fixtures(_ question:String) async throws -> (String,[Source])? {
         guard FixtureCore.requested(question) else{return nil}
@@ -144,14 +144,9 @@ enum DotService {
         guard th.statusCode==200,fh.statusCode==200 else{throw DotError.message("Official Premier League data currently unavailable.")}
         let teams=try JSONDecoder().decode(PLBootstrap.self,from:td).teams
         let fixtures=try JSONDecoder().decode([PLFixture].self,from:fd)
-        let team=FixtureCore.team(question,teams)
-        let all=question.lowercased().contains("premier league") && team==nil
-        guard team != nil || all else{return nil}
         let now=Date()
-        let lines=FixtureCore.matches(team,all:all,teams:teams,fixtures:fixtures,now:now)
-        let heading=team.map{"Upcoming "+$0.name+" Premier League fixtures"} ?? "Upcoming Premier League fixtures"
-        let answer=lines.isEmpty ? heading+" — no confirmed future kickoff returned." : heading+":"+lines.joined()+"\n\nUK times, league matches only; schedules can change. Checked "+now.formatted(date:.abbreviated,time:.shortened)+"."
-        return (answer,[Source(title:"Official Premier League / FPL fixture data",url:"https://fantasy.premierleague.com/api/fixtures/",excerpt:answer,checked:now)])
+        guard let answer=FixtureCore.answer(question,teams:teams,fixtures:fixtures,now:now) else{return nil}
+        return (answer,[Source(title:"Official Premier League / FPL match data",url:"https://fantasy.premierleague.com/api/fixtures/",excerpt:answer,checked:now)])
     }
     // Read-only, no account or keys: Wikipedia search via fixed public MediaWiki API.
     // The user deliberately enables research for this request; no conversation or memory is sent to the search endpoint.

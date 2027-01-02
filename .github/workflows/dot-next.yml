@@ -16,6 +16,12 @@ jobs:
         run: |
           swiftc AgentCore.swift FixtureCore.swift AgentChecks.swift -o /tmp/ThompsonDotChecks
           /tmp/ThompsonDotChecks
+          swiftc AgentCore.swift WebCore.swift WebChecks.swift -o /tmp/ThompsonWebChecks
+          /tmp/ThompsonWebChecks
+          swiftc WeatherCore.swift WeatherChecks.swift -o /tmp/ThompsonWeatherChecks
+          /tmp/ThompsonWeatherChecks
+          swiftc FixtureCore.swift FixtureResultChecks.swift -o /tmp/ThompsonFixtureChecks
+          /tmp/ThompsonFixtureChecks
       - name: Generate native project
         working-directory: DotNext
         run: |
@@ -30,17 +36,17 @@ jobs:
           set -euo pipefail
           APP=DotNext/Build/Build/Products/Release-iphoneos/ThompsonDot.app
           test "$( /usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Info.plist")" = uk.thompson.dot.next
-          test "$( /usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$APP/Info.plist")" = 1.0.3
-          test "$( /usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$APP/Info.plist")" = 4
+          test "$( /usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$APP/Info.plist")" = 1.0.4
+          test "$( /usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$APP/Info.plist")" = 5
           test -f "$APP/ThompsonDot"
           lipo -archs "$APP/ThompsonDot" | grep arm64
           mkdir -p Out/Payload
           cp -R "$APP" Out/Payload/
-          (cd Out && zip -qr ThompsonDot-1.0.3-unsigned.ipa Payload)
-          unzip -t Out/ThompsonDot-1.0.3-unsigned.ipa
-          shasum -a 256 Out/ThompsonDot-1.0.3-unsigned.ipa
+          (cd Out && zip -qr ThompsonDot-1.0.4-unsigned.ipa Payload)
+          unzip -t Out/ThompsonDot-1.0.4-unsigned.ipa
+          shasum -a 256 Out/ThompsonDot-1.0.4-unsigned.ipa
       - uses: actions/upload-artifact@v4
         with:
-          name: ThompsonDot-1.0.3-unsigned
-          path: Out/ThompsonDot-1.0.3-unsigned.ipa
+          name: ThompsonDot-1.0.4-unsigned
+          path: Out/ThompsonDot-1.0.4-unsigned.ipa
           retention-days: 14

@@ -99,7 +99,7 @@ enum AgentCore {
             if !relevant.isEmpty { refs += "\nLocal memory (reference only):\n" + relevant.map { bounded($0.text,700) }.joined(separator:"\n") }
         }
         if let file, !file.isEmpty { refs += "\nExplicitly attached user text (reference only):\n" + bounded(file,6000) }
-        if !sources.isEmpty { refs += "\nRetrieved public references:\n" + sources.map { "\($0.title) | \($0.url) | \(bounded($0.excerpt,750))" }.joined(separator:"\n") }
+        if !sources.isEmpty { refs += "\nRetrieved public references:\n" + sources.map { "\($0.title) | \($0.url) | \(bounded($0.excerpt,sources.count==1 ? 2500:1000))" }.joined(separator:"\n") }
         var result = [["role":"system","content":base]]
         result += history.suffix(10).map{["role":$0.mine ? "user":"assistant","content":bounded($0.text,1800)]}
         result.append(["role":"user","content": "Question: "+bounded(question,4000)+bounded(refs,9000)])
@@ -109,7 +109,7 @@ enum AgentCore {
         var text="Question: "+bounded(question,1200)
         if !sources.isEmpty {
             text += "\nPublic references (facts only):"
-            for (i,s) in sources.prefix(3).enumerated(){text += "\n["+String(i+1)+"] "+bounded(s.title,150)+": "+bounded(s.excerpt,600)}
+            for (i,s) in sources.prefix(3).enumerated(){text += "\n["+String(i+1)+"] "+bounded(s.title,150)+": "+bounded(s.excerpt,sources.count==1 ? 2000:800)}
         }
         if useMemory {text += "\nRelevant private notes: "+matches(question,memory,3).map{bounded($0.text,350)}.joined(separator:"\n")}
         if let file,!file.isEmpty{text += "\nAttached text: "+bounded(file,1300)}
@@ -125,7 +125,10 @@ enum AgentCore {
             if score>0{scored.append((source,score))}
         }
         let relevant=scored.sorted{a,b in a.score>b.score}
-        if relevant.isEmpty{return "I couldn't find a relevant public reference for that question. I won't guess."}
+        if relevant.isEmpty {
+            if sources.count==1 && question.contains("https://") { return "From the public page (extract, not AI synthesis):\n"+bounded(sources[0].excerpt,1300) }
+            return "I couldn't find a relevant public reference for that question. I won't guess."
+        }
         var output="Here is what the retrieved reference material says (not an AI-generated summary):"
         for (s,_) in relevant.prefix(2){
             output += "\n\n"+bounded(s.title,120)+": "+bounded(s.excerpt,480)

@@ -18,6 +18,22 @@ import Speech
     @Published var status="Ready"
     @Published var localError=""
     @Published var selectedTab=0
+    @Published var autoWeb=UserDefaults.standard.object(forKey:"dotnext.autoWeb") as? Bool ?? true {didSet{UserDefaults.standard.set(autoWeb,forKey:"dotnext.autoWeb")}}
+    @Published var webKeyConfirmed=UserDefaults.standard.bool(forKey:"dotnext.webKeyConfirmed") {didSet{UserDefaults.standard.set(webKeyConfirmed,forKey:"dotnext.webKeyConfirmed")}}
+    @Published var webStatus="Free public web research ready"
+    @Published private(set) var webQuota=WebQuota()
+    @Published private(set) var webKeyRevision=0
+    func saveWebKey(_ key:String,confirmed:Bool,allowFallback:Bool)->Bool {
+        guard confirmed else{webStatus="Confirm a free-only Tavily account without billing first.";return false}
+        do{try WebSearchKey.save(key,allowFallback:allowFallback);webKeyConfirmed=true;webKeyRevision+=1;webStatus="Free search key stored locally.";return true}
+        catch{webStatus=error.localizedDescription;return false}
+    }
+    func forgetWebKey(){WebSearchKey.forget();webKeyConfirmed=false;webKeyRevision+=1;webStatus="Keyless research selected."}
+    func reserveWeb()->Bool {
+        let allowed=webQuota.reserve()
+        if let data=try? JSONEncoder().encode(webQuota){UserDefaults.standard.set(data,forKey:"dotnext.webQuota")}
+        return allowed
+    }
     @Published var setupResult=""
     @Published var setupBusy=false
     @Published private(set) var usingLocal=false
@@ -47,6 +63,7 @@ import Speech
             catch{localError="Local notebook could not load. Changes are paused to avoid overwriting it."}
         }
         db.rollover()
+        if let data=UserDefaults.standard.data(forKey:"dotnext.webQuota"),let old=try? JSONDecoder().decode(WebQuota.self,from:data){webQuota=old}
     }
     func persist(){
         guard localError.isEmpty else{return}
@@ -138,8 +155,11 @@ import Speech
     }
     func send(){
         let text=AgentCore.bounded(draft,4000);guard !text.isEmpty,!busy,!setupBusy,localError.isEmpty else{return}
-        let useResearch=researchNext || text.lowercased().hasPrefix("/research ")
+        let manualResearch=researchNext || text.lowercased().hasPrefix("/research ")
         let q=text.lowercased().hasPrefix("/research ") ? String(text.dropFirst(10)):text
+        let useResearch=manualResearch || (autoWeb && WebCore.shouldAutoSearch(q))
+        let publicLink=WebCore.suppliedURL(q)
+        let mentionsURL=q.lowercased().contains("https://") || q.lowercased().contains("http://")
         let file=fileText.isEmpty ? nil : fileText
         let history=db.chats,mem=db.memory,useMemory=memoryContext
         let lower=text.lowercased()
@@ -157,17 +177,23 @@ import Speech
             reply("Result: "+String(format:"%.12g",v),model:"Local calculator");return
         }
         if lower.hasPrefix("/calc "){reply("Enter an arithmetic expression such as /calc (12+8)*3.",model:"Local calculator");return}
+        if mentionsURL && publicLink==nil {
+            reply("I can read public HTTPS webpages, but not URLs with credentials, private addresses, or access tokens. Paste a public webpage address without private query parameters.",model:"Local");return
+        }
         let order=preferred==Brain.router.rawValue ? [Brain.router,.groq]:[Brain.groq,.router]
         let brains=order.filter{available($0)}
         let wantsFixtures=FixtureCore.requested(q)
-        guard useResearch || wantsFixtures || localReady || !brains.isEmpty else{
+        let wantsWeather=WeatherCore.request(q) != .unrelated
+        let wantsWeb=useResearch || publicLink != nil || wantsFixtures || wantsWeather
+        guard wantsWeb || localReady || !brains.isEmpty else{
             let details=Brain.allCases.map{b in b.rawValue+": "+connectionHint(b)}.joined(separator:"\n")
             reply("No AI brain is ready. "+LocalIntelligence.status+" Tap Connect free AI to set up cloud chat, or use Research for a public reference answer.\n"+details,model:"Local");return
         }
         generation=UUID();let ticket=generation
-        busy=true;status=wantsFixtures ? "Checking official fixtures…" : useResearch ? "Searching public references…":"Thinking…"
+        busy=true;status=wantsFixtures ? "Checking official football data…" : wantsWeather ? "Checking weather…" : wantsWeb ? "Researching the public web…":"Thinking…"
         task=Task {
             var sources:[Source]=[]
+            var webError=""
             if wantsFixtures {
                 do{
                     if let (answer,evidence)=try await DotService.fixtures(q){
@@ -176,14 +202,45 @@ import Speech
                     }
                 }catch{
                     guard !Task.isCancelled,ticket==generation else{return}
-                    if q.lowercased().contains("lfc") || q.lowercased().contains("liverpool") || q.lowercased().contains("premier league"){
-                        reply("I couldn't verify today's fixture list from the official Premier League data. I won't invent kickoff times. Please try again later.",model:"Live data status");busy=false;status="Source unavailable";return
-                    }
+                    webError="Official Premier League feed unavailable."
                 }
             }
-            if useResearch{
-                do{sources=try await DotService.research(q)}
-                catch{if !Task.isCancelled && ticket==generation{status="Public search unavailable; continuing without sources."}}
+            if wantsWeather {
+                do{
+                    if let (answer,evidence)=try await WeatherService.answer(q){
+                        guard !Task.isCancelled,ticket==generation else{return}
+                        reply(answer,model:"Live weather data",sources:evidence);status="Ready";busy=false;return
+                    }
+                }catch{
+                    guard !Task.isCancelled,ticket==generation else{return}
+                    webError="Weather feed unavailable."
+                }
+            }
+            if let url=publicLink {
+                if reserveWeb(){
+                    do{sources=try await WebService.read(url)}
+                    catch{webError=error.localizedDescription}
+                }else{webError="Local free web research cap reached."}
+                guard !Task.isCancelled,ticket==generation else{return}
+                if sources.isEmpty{reply("I couldn't read that public page. "+webError,model:"Web reader status");status="Source unavailable";busy=false;return}
+            } else if wantsWeb {
+                if WebCore.safeQuery(q) {
+                    if reserveWeb(){
+                        let key=webKeyConfirmed ? WebSearchKey.fetch():nil
+                        do{sources=try await WebService.search(q,key:key);webStatus="Public web search returned "+String(sources.count)+" sources."}
+                        catch{webError=error.localizedDescription;webStatus=webError}
+                    }else{webError="Local free web research cap reached."}
+                    guard !Task.isCancelled,ticket==generation else{return}
+                    if sources.isEmpty && !WebCore.isCurrent(q) && !wantsFixtures && !wantsWeather {
+                        do{sources=try await DotService.research(q);status="Using public reference fallback…"}
+                        catch{webError+=" Wikipedia fallback unavailable."}
+                    }
+                }else{webError="Question not sent to public search because it appears private or contains unsupported material."}
+                guard !Task.isCancelled,ticket==generation else{return}
+                if sources.isEmpty && (WebCore.isCurrent(q)||wantsFixtures||wantsWeather){
+                    reply("I couldn't verify the live information from available free sources. "+webError+" I won't guess. Try again later, or connect a free Tavily search key in Settings.",model:"Live research status")
+                    status="Live source unavailable";busy=false;return
+                }
             }
             guard !Task.isCancelled,ticket==generation else{return}
             var errors:[String]=[]
@@ -300,6 +357,7 @@ struct DotOrb:View {
                 if !model.localError.isEmpty {Text(model.localError).font(.caption).foregroundStyle(.orange)}
                 if model.localReady{Label("Apple Intelligence ready · works offline",systemImage:"checkmark.shield").font(.caption).foregroundStyle(.green)}
                 else if !Brain.allCases.contains(where:{model.available($0)}){Text(LocalIntelligence.status).font(.caption).foregroundStyle(.secondary).padding(.horizontal)}
+                if model.autoWeb{Label("Smart web search enabled",systemImage:"globe").font(.caption).foregroundStyle(.cyan)}
                 if !model.localReady && !Brain.allCases.contains(where:{model.available($0)}){
                     Button{composing=false;model.selectedTab=3}label:{Label("Connect free AI",systemImage:"link.badge.plus").frame(maxWidth:.infinity).padding(10).background(.cyan.opacity(0.15),in:RoundedRectangle(cornerRadius:12))}.padding(.horizontal)
                 }
@@ -324,7 +382,7 @@ struct DotOrb:View {
                 if !listener.error.isEmpty {Text(listener.error).font(.caption).foregroundStyle(.orange)}
                 HStack{
                     Button {composing=false;picking=true} label:{Image(systemName:"paperclip").font(.title3)}
-                    Toggle(isOn:$model.researchNext){Label("Research",systemImage:"globe")}.toggleStyle(.button).font(.caption)
+                    Toggle(isOn:$model.researchNext){Label("Web",systemImage:"globe")}.toggleStyle(.button).font(.caption)
                     Spacer()
                     Button(listener.active ? "Stop mic":"Mic"){composing=false;if listener.active{listener.finish()}else{listener.start()}}.buttonStyle(.bordered).disabled(model.busy)
                     Button("Hey Dot"){composing=false;listener.start(wake:true)}.font(.caption).disabled(model.busy||listener.active)
@@ -346,9 +404,14 @@ struct DotOrb:View {
             .onDisappear{composing=false;listener.stop()}
         }
     }
+    private func rendered(_ m:Chat)->AttributedString {
+        guard !m.mine,var result=try? AttributedString(markdown:m.text,options:.init(interpretedSyntax:.inlineOnlyPreservingWhitespace)) else{return AttributedString(m.text)}
+        result.link=nil // Only verified source cards are interactive links.
+        return result
+    }
     private func bubble(_ m:Chat)->some View {
         VStack(alignment:.leading,spacing:8){
-            Text(m.text).font(.body).textSelection(.enabled)
+            Text(rendered(m)).font(.body).textSelection(.enabled)
             if let name=m.model{Text(name).font(.caption2).foregroundStyle(.secondary)}
             ForEach(m.sources){s in
                 VStack(alignment:.leading,spacing:5){
@@ -417,7 +480,7 @@ struct DotOrb:View {
             }
             Section("Agent commands"){
                 Text("/calc 12*8\n/remember My preference\n/note Project idea\n/todo Test my build\n/research Swift language")
-                Text("Research answers from public Wikipedia references. Premier League fixture questions use official live scheduling data automatically. Code can be drafted and shared, not executed on iOS. Tasks are local, not continuous background jobs.").font(.caption).foregroundStyle(.secondary)
+                Text("Web searches public sources, reads a pasted public HTTPS URL, and automatically uses official football and weather feeds for supported queries. Keyless search is rate-limited; Wikipedia fallback is limited to reference facts. Code can be drafted and shared, not executed on iOS. Tasks are local, not continuous background jobs.").font(.caption).foregroundStyle(.secondary)
             }
         }.scrollDismissesKeyboard(.interactively).navigationTitle("Tools").toolbar{ToolbarItemGroup(placement:.keyboard){Spacer();Button("Done"){focus=nil}}}.onDisappear{focus=nil}}
     }
@@ -428,7 +491,10 @@ struct DotOrb:View {
     @State private var key=""
     @State private var confirmed=false
     @State private var allowFallback=false
-    private enum Field:Hashable{case name,key}
+    @State private var tavilyKey=""
+    @State private var tavilyConfirmed=false
+    @State private var tavilyFallback=false
+    private enum Field:Hashable{case name,key,tavily}
     @FocusState private var focus:Field?
     var body:some View {
         NavigationStack{Form{
@@ -438,6 +504,20 @@ struct DotOrb:View {
                 Toggle("Prefer private on-device AI",isOn:$model.preferLocal).disabled(!model.localEnabled)
                 Button("Refresh device availability"){model.objectWillChange.send()}
                 Text("Requires Apple Intelligence enabled on supported iPhone hardware with iOS 26+. No account, key or fees. Cloud models can be stronger; live facts still require real sources.").font(.caption)
+            }
+            Section("Internet & live research"){
+                Toggle("Smart automatic web search",isOn:$model.autoWeb)
+                Text("Public questions can automatically go to a free search provider. Only the current public query is sent, not saved memories, chat history, files or credentials. Turn off for private conversations. The Web button searches on demand. Paste a public https:// URL to read it.").font(.caption)
+                Text(model.webStatus).font(.caption).foregroundStyle(.cyan)
+                Text("Keyless Tavily web search is free but rate-limited. A free account can provide more searches without payment details. No paid search, crawl or upgrade.").font(.caption)
+                Link("Optional free Tavily key",destination:URL(string:"https://app.tavily.com")!)
+                SecureField("Optional tvly- key",text:$tavilyKey).focused($focus,equals:.tavily).textInputAutocapitalization(.never).autocorrectionDisabled()
+                Toggle("My Tavily account is free-only, no billing",isOn:$tavilyConfirmed)
+                Toggle("Allow private protected storage if needed",isOn:$tavilyFallback)
+                Button("Save free search key"){focus=nil;if model.saveWebKey(tavilyKey,confirmed:tavilyConfirmed,allowFallback:tavilyFallback){tavilyKey=""}}.disabled(!tavilyConfirmed||tavilyKey.isEmpty||model.busy)
+                Text(WebSearchKey.fetch().isEmpty ? "Using keyless web search":"Search key stored").font(.caption).id(model.webKeyRevision)
+                Button("Forget search key",role:.destructive){model.forgetWebKey()}.disabled(model.busy)
+                Text("Local fair-use limit: 20 web requests/day, up to 600/month; provider limits may be lower. No paywall, private-site or sign-in bypass.").font(.caption)
             }
             Section("Connect free AI"){
                 Text("Choose your provider, paste its full API key, confirm free-only use and connect. If a key is already stored, leave the box empty to test it.").font(.subheadline)
@@ -474,7 +554,7 @@ struct DotOrb:View {
                 Text("No paid fallbacks, no automatic upgrades. Voice is local when supported. Chat and memory use protected app storage; API keys never appear in notebook exports.").font(.caption)
                 Button("Forget Groq key",role:.destructive){model.forget(.groq)}.disabled(model.setupBusy)
                 Button("Forget OpenRouter key",role:.destructive){model.forget(.router)}.disabled(model.setupBusy)
-                Text("Thompson Dot 1.0.3 · Independent build").font(.caption).foregroundStyle(.secondary)
+                Text("Thompson Dot 1.0.4 · Independent build").font(.caption).foregroundStyle(.secondary)
             }
         }.scrollDismissesKeyboard(.interactively).navigationTitle("Settings").toolbar{ToolbarItemGroup(placement:.keyboard){Spacer();Button("Done"){focus=nil}}}.onDisappear{focus=nil}
             .onChange(of:provider){_ in key="";confirmed=false;model.setupResult=""}

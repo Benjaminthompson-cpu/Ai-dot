@@ -26,6 +26,11 @@ jobs:
           git -C native-local diff --check
           grep -F 'get { .phone }' native-local/iOS/App/Brain.swift
           grep -F 'Duo has no paid or cloud AI provider.' native-local/iOS/App/RouterCall.swift
+      - name: Run isolated upstream device policy checks
+        working-directory: native-local
+        run: |
+          bash Tests/Flight/policy.sh
+          bash Tests/Flight/Screens.sh
       - name: Set up free native tools
         run: |
           set -euo pipefail
@@ -82,8 +87,3 @@ jobs:
           path: Out/
           if-no-files-found: error
           retention-days: 14
-      - name: Run isolated upstream device policy checks
-        working-directory: native-local
-        run: |
-          bash Tests/Flight/policy.sh
-          bash Tests/Flight/Screens.sh

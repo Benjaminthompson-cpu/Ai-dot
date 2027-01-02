@@ -7,14 +7,14 @@ permissions:
   contents: read
 jobs:
   ipa:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - name: Test pure agent policy
         working-directory: DotNext
         run: |
-          swiftc AgentCore.swift AgentChecks.swift -o /tmp/ThompsonDotChecks
+          swiftc AgentCore.swift FixtureCore.swift AgentChecks.swift -o /tmp/ThompsonDotChecks
           /tmp/ThompsonDotChecks
       - name: Generate native project
         working-directory: DotNext
@@ -30,17 +30,17 @@ jobs:
           set -euo pipefail
           APP=DotNext/Build/Build/Products/Release-iphoneos/ThompsonDot.app
           test "$( /usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Info.plist")" = uk.thompson.dot.next
-          test "$( /usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$APP/Info.plist")" = 1.0.2
-          test "$( /usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$APP/Info.plist")" = 3
+          test "$( /usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$APP/Info.plist")" = 1.0.3
+          test "$( /usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$APP/Info.plist")" = 4
           test -f "$APP/ThompsonDot"
           lipo -archs "$APP/ThompsonDot" | grep arm64
           mkdir -p Out/Payload
           cp -R "$APP" Out/Payload/
-          (cd Out && zip -qr ThompsonDot-1.0.2-unsigned.ipa Payload)
-          unzip -t Out/ThompsonDot-1.0.2-unsigned.ipa
-          shasum -a 256 Out/ThompsonDot-1.0.2-unsigned.ipa
+          (cd Out && zip -qr ThompsonDot-1.0.3-unsigned.ipa Payload)
+          unzip -t Out/ThompsonDot-1.0.3-unsigned.ipa
+          shasum -a 256 Out/ThompsonDot-1.0.3-unsigned.ipa
       - uses: actions/upload-artifact@v4
         with:
-          name: ThompsonDot-1.0.2-unsigned
-          path: Out/ThompsonDot-1.0.2-unsigned.ipa
+          name: ThompsonDot-1.0.3-unsigned
+          path: Out/ThompsonDot-1.0.3-unsigned.ipa
           retention-days: 14

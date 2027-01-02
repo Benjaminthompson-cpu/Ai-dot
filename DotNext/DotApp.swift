@@ -20,6 +20,9 @@ import Speech
     @Published var selectedTab=0
     @Published var setupResult=""
     @Published var setupBusy=false
+    @Published private(set) var usingLocal=false
+    @Published var localEnabled=UserDefaults.standard.object(forKey:"dotnext.localEnabled") as? Bool ?? true {didSet{UserDefaults.standard.set(localEnabled,forKey:"dotnext.localEnabled")}}
+    @Published var preferLocal=UserDefaults.standard.bool(forKey:"dotnext.preferLocal") {didSet{UserDefaults.standard.set(preferLocal,forKey:"dotnext.preferLocal")}}
     @Published private(set) var keyRevision=0
     private var setupTask:Task<Void,Never>?
     private var setupTicket=UUID()
@@ -51,6 +54,7 @@ import Speech
         catch{localError="Local save failed. Keep this app open and check available storage."}
     }
     func remaining(_ brain:Brain)->Int {if db.quotaDay != Notebook.day(Date()){return brain.dailyCap};return max(0,brain.dailyCap-db.counts[brain.keyName,default:0])}
+    var localReady:Bool {localEnabled && LocalIntelligence.available}
     func available(_ b:Brain)->Bool { cloudConsent && (b == .groq ? groqFree : routerFree) && !Vault.load(b).isEmpty }
     func connectionHint(_ b:Brain)->String {
         if Vault.load(b).isEmpty{return Vault.location(b)}
@@ -121,7 +125,7 @@ import Speech
     func append(_ message:Chat){db.chats.append(message);if db.chats.count>320{db.chats=Array(db.chats.suffix(320))};persist()}
     func clearChat(){guard !busy else{return};db.chats=[];persist()}
     func cancel(){
-        generation=UUID();task?.cancel();task=nil;busy=false;setupTicket=UUID();setupTask?.cancel();setupTask=nil;setupBusy=false;voice.stopSpeaking(at:.immediate);status="Stopped"
+        generation=UUID();task?.cancel();task=nil;busy=false;setupTicket=UUID();setupTask?.cancel();setupTask=nil;setupBusy=false;usingLocal=false;voice.stopSpeaking(at:.immediate);status="Stopped"
     }
     func readFile(_ url:URL){
         guard url.startAccessingSecurityScopedResource() else{status="Unable to open file.";return}
@@ -129,7 +133,7 @@ import Speech
         do{
             let info=try url.resourceValues(forKeys:[.fileSizeKey]);guard (info.fileSize ?? Int.max)<=150_000 else{status="Choose a text file under 150 KB.";return}
             let d=try Data(contentsOf:url);guard d.count<=150_000,let text=String(data:d,encoding:.utf8) else{status="Choose a UTF-8 text, Markdown or code file.";return}
-            fileText=AgentCore.bounded(text,6000);fileName=url.lastPathComponent;status="File attached to next cloud question only."
+            fileText=AgentCore.bounded(text,6000);fileName=url.lastPathComponent;status="File attached to next AI question only."
         }catch{status="Couldn't read this file."}
     }
     func send(){
@@ -155,25 +159,52 @@ import Speech
         if lower.hasPrefix("/calc "){reply("Enter an arithmetic expression such as /calc (12+8)*3.",model:"Local calculator");return}
         let order=preferred==Brain.router.rawValue ? [Brain.router,.groq]:[Brain.groq,.router]
         let brains=order.filter{available($0)}
-        guard useResearch || !brains.isEmpty else{
+        let wantsFixtures=FixtureCore.requested(q)
+        guard useResearch || wantsFixtures || localReady || !brains.isEmpty else{
             let details=Brain.allCases.map{b in b.rawValue+": "+connectionHint(b)}.joined(separator:"\n")
-            reply("No free AI is enabled. Tap Connect AI to fix the setup.\n"+details,model:"Local");return
+            reply("No AI brain is ready. "+LocalIntelligence.status+" Tap Connect free AI to set up cloud chat, or use Research for a public reference answer.\n"+details,model:"Local");return
         }
         generation=UUID();let ticket=generation
-        busy=true;status=useResearch ? "Searching public references…":"Thinking…"
+        busy=true;status=wantsFixtures ? "Checking official fixtures…" : useResearch ? "Searching public references…":"Thinking…"
         task=Task {
             var sources:[Source]=[]
+            if wantsFixtures {
+                do{
+                    if let (answer,evidence)=try await DotService.fixtures(q){
+                        guard !Task.isCancelled,ticket==generation else{return}
+                        reply(answer,model:"Live Premier League data",sources:evidence);status="Ready";busy=false;return
+                    }
+                }catch{
+                    guard !Task.isCancelled,ticket==generation else{return}
+                    if q.lowercased().contains("lfc") || q.lowercased().contains("liverpool") || q.lowercased().contains("premier league"){
+                        reply("I couldn't verify today's fixture list from the official Premier League data. I won't invent kickoff times. Please try again later.",model:"Live data status");busy=false;status="Source unavailable";return
+                    }
+                }
+            }
             if useResearch{
                 do{sources=try await DotService.research(q)}
                 catch{if !Task.isCancelled && ticket==generation{status="Public search unavailable; continuing without sources."}}
             }
             guard !Task.isCancelled,ticket==generation else{return}
-            if brains.isEmpty {
-                reply(sources.isEmpty ? "No public references returned. Try another search or connect a free AI." : "Public reference search results. Open the sources below.",model:"Wikipedia search",sources:sources)
-                busy=false;status="Ready";return
+            var errors:[String]=[]
+            // If preferred or no configured cloud, try private Apple Intelligence first.
+            var attemptedLocal=false
+            if preferLocal || brains.isEmpty {
+                attemptedLocal=true
+                if localReady {
+                    do{
+                        usingLocal=true;status="Thinking on this iPhone…"
+                        let answer=try await LocalIntelligence.answer(question:q,history:history,memory:mem,useMemory:useMemory,sources:sources,file:file)
+                        usingLocal=false
+                        guard !Task.isCancelled,ticket==generation else{return}
+                        reply(answer,model:"Apple Intelligence · on-device",sources:sources);status="Ready";busy=false;return
+                    }catch{
+                        guard !Task.isCancelled,ticket==generation else{return}
+                        usingLocal=false;errors.append("On-device AI: "+error.localizedDescription)
+                    }
+                }
             }
             let payload=AgentCore.context(q,history:history,memory:mem,useMemory:useMemory,sources:sources,file:file)
-            var errors:[String]=[]
             for brain in brains {
                 guard !Task.isCancelled,ticket==generation else{return}
                 guard available(brain),db.reserve(brain) else {errors.append(brain.rawValue+": local daily limit reached.");continue}
@@ -187,13 +218,31 @@ import Speech
                     if Task.isCancelled || ticket != generation{return}
                     let reason=error.localizedDescription
                     errors.append(brain.rawValue+": "+reason)
-                    if reason.contains("nonzero provider cost") {
-                        routerFree=false;status="Stopped: unexpected provider cost.";break
-                    }
+                    if reason.contains("nonzero provider cost") {routerFree=false;status="Stopped: unexpected provider cost.";break}
                 }
             }
             guard !Task.isCancelled,ticket==generation else{return}
-            reply("No free AI answer available.\n"+errors.joined(separator:"\n"),model:"Local status",sources:sources);busy=false;status="Free providers unavailable"
+            if !attemptedLocal && localReady {
+                do{
+                    usingLocal=true;status="Using private on-device AI…"
+                    let answer=try await LocalIntelligence.answer(question:q,history:history,memory:mem,useMemory:useMemory,sources:sources,file:file)
+                    usingLocal=false
+                    guard !Task.isCancelled,ticket==generation else{return}
+                    reply(answer,model:"Apple Intelligence · on-device",sources:sources);busy=false;status="Ready";return
+                }catch{
+                    guard !Task.isCancelled,ticket==generation else{return}
+                    usingLocal=false;errors.append("On-device AI: "+error.localizedDescription)
+                }
+            }
+            guard !Task.isCancelled,ticket==generation else{return}
+            if !sources.isEmpty{
+                reply(AgentCore.referenceAnswer(q,sources:sources),model:"Reference extracts · no AI available",sources:sources);status="Reference answer"
+            } else {
+                let reason=errors.isEmpty ? LocalIntelligence.status:errors.joined(separator:"\n")
+                reply("I couldn't generate an answer. "+reason+" You can enable Apple Intelligence if supported, connect a free cloud key, or try Research for a public-reference query.",model:"Local status")
+                status="AI unavailable"
+            }
+            busy=false
         }
     }
     func reply(_ answer:String,model:String,sources:[Source]=[]){
@@ -214,7 +263,8 @@ import Speech
             ConfigScreen().tabItem{Label("Settings",systemImage:"gearshape")}.tag(3)
         }
         .tint(.cyan)
-        .onChange(of:phase){new in if new != .active{model.cancel()}}
+        .onChange(of:phase){new in if new != .active{model.cancel()}else{model.objectWillChange.send()}}
+        .onReceive(NotificationCenter.default.publisher(for:ProcessInfo.thermalStateDidChangeNotification)){_ in if model.usingLocal && ProcessInfo.processInfo.thermalState != .nominal{model.cancel();model.status="On-device AI stopped for temperature."}}
     }
 }
 struct DotOrb:View {
@@ -248,7 +298,9 @@ struct DotOrb:View {
                     };Spacer();Text("£0").font(.headline.monospacedDigit()).foregroundStyle(.green).padding(10).background(.green.opacity(0.12),in:Capsule())
                 }.padding(.horizontal)
                 if !model.localError.isEmpty {Text(model.localError).font(.caption).foregroundStyle(.orange)}
-                if !Brain.allCases.contains(where:{model.available($0)}){
+                if model.localReady{Label("Apple Intelligence ready · works offline",systemImage:"checkmark.shield").font(.caption).foregroundStyle(.green)}
+                else if !Brain.allCases.contains(where:{model.available($0)}){Text(LocalIntelligence.status).font(.caption).foregroundStyle(.secondary).padding(.horizontal)}
+                if !model.localReady && !Brain.allCases.contains(where:{model.available($0)}){
                     Button{composing=false;model.selectedTab=3}label:{Label("Connect free AI",systemImage:"link.badge.plus").frame(maxWidth:.infinity).padding(10).background(.cyan.opacity(0.15),in:RoundedRectangle(cornerRadius:12))}.padding(.horizontal)
                 }
                 ScrollViewReader{proxy in
@@ -365,7 +417,7 @@ struct DotOrb:View {
             }
             Section("Agent commands"){
                 Text("/calc 12*8\n/remember My preference\n/note Project idea\n/todo Test my build\n/research Swift language")
-                Text("Research searches public Wikipedia references, not the whole web. Code can be drafted and shared, not executed on iOS. Tasks are local, not continuous background jobs.").font(.caption).foregroundStyle(.secondary)
+                Text("Research answers from public Wikipedia references. Premier League fixture questions use official live scheduling data automatically. Code can be drafted and shared, not executed on iOS. Tasks are local, not continuous background jobs.").font(.caption).foregroundStyle(.secondary)
             }
         }.scrollDismissesKeyboard(.interactively).navigationTitle("Tools").toolbar{ToolbarItemGroup(placement:.keyboard){Spacer();Button("Done"){focus=nil}}}.onDisappear{focus=nil}}
     }
@@ -380,6 +432,13 @@ struct DotOrb:View {
     @FocusState private var focus:Field?
     var body:some View {
         NavigationStack{Form{
+            Section("Built-in on-device AI"){
+                Label(LocalIntelligence.status,systemImage:LocalIntelligence.available ? "checkmark.shield":"info.circle").font(.callout)
+                Toggle("Use local AI when available",isOn:$model.localEnabled)
+                Toggle("Prefer private on-device AI",isOn:$model.preferLocal).disabled(!model.localEnabled)
+                Button("Refresh device availability"){model.objectWillChange.send()}
+                Text("Requires Apple Intelligence enabled on supported iPhone hardware with iOS 26+. No account, key or fees. Cloud models can be stronger; live facts still require real sources.").font(.caption)
+            }
             Section("Connect free AI"){
                 Text("Choose your provider, paste its full API key, confirm free-only use and connect. If a key is already stored, leave the box empty to test it.").font(.subheadline)
                 Picker("Provider",selection:$provider){ForEach(Brain.allCases){b in Text(b.rawValue).tag(b)}}.disabled(model.setupBusy)
@@ -415,7 +474,7 @@ struct DotOrb:View {
                 Text("No paid fallbacks, no automatic upgrades. Voice is local when supported. Chat and memory use protected app storage; API keys never appear in notebook exports.").font(.caption)
                 Button("Forget Groq key",role:.destructive){model.forget(.groq)}.disabled(model.setupBusy)
                 Button("Forget OpenRouter key",role:.destructive){model.forget(.router)}.disabled(model.setupBusy)
-                Text("Thompson Dot 1.0.2 · Independent build").font(.caption).foregroundStyle(.secondary)
+                Text("Thompson Dot 1.0.3 · Independent build").font(.caption).foregroundStyle(.secondary)
             }
         }.scrollDismissesKeyboard(.interactively).navigationTitle("Settings").toolbar{ToolbarItemGroup(placement:.keyboard){Spacer();Button("Done"){focus=nil}}}.onDisappear{focus=nil}
             .onChange(of:provider){_ in key="";confirmed=false;model.setupResult=""}

@@ -26,6 +26,16 @@ import Foundation
     expect(!hidden.last!.values.joined().contains(a.text),"memory consent")
     let shown=AgentCore.context("Swift",history:[],memory:[a],useMemory:true,sources:[],file:nil)
     expect(shown.last!.values.joined().contains(a.text),"relevant opt-in context")
-    print("Passed calculator, memory retrieval/consent, free routing, local quota reset")
+    let sampleTeams=[PLTeam(id:14,name:"Liverpool",short_name:"LIV"),PLTeam(id:3,name:"Coventry City",short_name:"COV")]
+    expect(FixtureCore.team("LFC fixtures",sampleTeams)?.id==14,"Liverpool alias")
+    expect(FixtureCore.team("Liverpool Coventry fixtures",sampleTeams)==nil,"avoid ambiguous")
+    let sampleFixtures=[PLFixture(team_h:14,team_a:3,kickoff_time:"2027-01-02T15:00:00Z",finished:false),PLFixture(team_h:3,team_a:14,kickoff_time:"2026-12-01T15:00:00Z",finished:true)]
+    let base=ISO8601DateFormatter().date(from:"2027-01-02T12:00:00Z")!
+    let results=FixtureCore.matches(sampleTeams[0],all:false,teams:sampleTeams,fixtures:sampleFixtures,now:base)
+    expect(results.count==1 && results[0].contains("Liverpool v Coventry City"),"direct fixture answer")
+    let source=Source(title:"Swift programming",url:"https://en.wikipedia.org/wiki/Swift_(programming_language)",excerpt:"Swift is a programming language.",checked:Date())
+    expect(AgentCore.referenceAnswer("Swift programming",sources:[source]).contains("Swift is a programming language."),"direct reference text")
+    expect(!AgentCore.localPrompt(question:"Swift",history:[],memory:[a],useMemory:false,sources:[],file:nil).contains(a.text),"local memory consent")
+    print("Passed calculator, memory retrieval/consent, free routing, local quota reset, fixture formatting and reference fallback")
  }
 }

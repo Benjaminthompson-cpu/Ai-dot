@@ -17,3 +17,6 @@ Keyboard dismisses after sending, saving keys or memory, adding tasks, calculati
 
 ## 1.0.2
 Guided Connect and test: store full key, confirm free-only cloud use, perform read-only key/account metadata check and one small free reply. Specific setup errors and masked-key rejection; no secrets shown or logged. Optional explicitly enabled sideload fallback uses iOS complete file protection in separate app container directory excluded from backup; Keychain preferred. No key exports. Same bundle ID.
+
+## 1.0.3
+Apple Foundation Models on-device answer engine, availability checked at runtime on iOS 26+; no key or subscription, opt-out and preference switch. Normal temperature and foreground only; bounded prompt and output. Cloud or local AI synthesizes retrieved public references, with honest extractive fallback when no model available. Live Premier League football fixtures (e.g. LFC fixtures) use fixed public official Fantasy Premier League metadata and fixture JSON; no question, account, or key is sent to these endpoints. League fixtures only, UK schedule times, not cup fixtures or live scores. No invented current facts if official data fails. Other live sources remain limited. Same bundle ID and 1.0.2 key setup.

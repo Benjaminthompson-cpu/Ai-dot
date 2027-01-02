@@ -17,7 +17,7 @@ enum FixtureCore {
     static func team(_ question:String,_ teams:[PLTeam])->PLTeam? {
         let words=question.lowercased().split{!$0.isLetter && !$0.isNumber}.map(String.init)
         let phrase=" "+words.joined(separator:" ")+" "
-        let aliases:[String:String]=["lfc":"Liverpool","reds":"Liverpool","man united":"Man Utd","manchester united":"Man Utd","mufc":"Man Utd","manchester city":"Man City","mcfc":"Man City","spurs":"Spurs","tottenham":"Spurs","wolves":"Wolves","newcastle":"Newcastle","villa":"Aston Villa"]
+        let aliases:[String:String]=["lfc":"Liverpool","reds":"Liverpool","man united":"Man Utd","manchester united":"Man Utd","mufc":"Man Utd","manchester city":"Man City","mcfc":"Man City","spurs":"Spurs","tottenham":"Spurs","wolves":"Wolves","newcastle":"Newcastle","villa":"Aston Villa","coventry":"Coventry City"]
         var candidates:[PLTeam]=[]
         for t in teams {
             let name=t.name.lowercased()

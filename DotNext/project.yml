@@ -1,0 +1,36 @@
+name: ThompsonDot
+options:
+  bundleIdPrefix: uk.thompson
+  deploymentTarget:
+    iOS: "16.0"
+targets:
+  ThompsonDot:
+    type: application
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources: [DotApp.swift, AgentCore.swift, AgentService.swift, VoiceInput.swift, "../AppIcon60x60@3x.png"]
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: Thompson Dot
+        UILaunchScreen: {}
+        CFBundleIcons:
+          CFBundlePrimaryIcon:
+            CFBundleIconFiles: [AppIcon60x60]
+        NSMicrophoneUsageDescription: Thompson Dot listens only during a requested foreground voice session.
+        NSSpeechRecognitionUsageDescription: Thompson Dot uses supported on-device recognition for your voice input.
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: uk.thompson.dot.next
+        PRODUCT_NAME: ThompsonDot
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGNING_ALLOWED: NO
+        CODE_SIGNING_REQUIRED: NO
+schemes:
+  ThompsonDot:
+    build:
+      targets:
+        ThompsonDot: all

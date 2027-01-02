@@ -1,0 +1,27 @@
+import Foundation
+@main struct Checks {
+ static func main() {
+    func expect(_ x:Bool,_ message:String){if !x{fatalError(message)}}
+    expect(AgentCore.calculate("12×8")==96,"multiplication")
+    expect(AgentCore.calculate("(2+3)^2")==25,"precedence")
+    expect(AgentCore.calculate("5/0")==nil,"divide by zero")
+    expect(AgentCore.calculate("import os")==nil,"no eval")
+    expect(AgentCore.calculate("15%")==0.15,"percentage")
+    let a=Fact(text:"Learn Swift programming",tag:"coding")
+    let b=Fact(text:"Watch football",tag:"sports")
+    expect(AgentCore.matches("Swift coding",[b,a]).first?.id==a.id,"relevant memory")
+    let model=Brain.router.body([["role":"user","content":"hi"]])
+    expect(model["model"] as? String=="openrouter/free","free router")
+    let provider=model["provider"] as? [String:Any]
+    expect((provider?["max_price"] as? [String:Int])?["prompt"]==0,"zero price")
+    var db=Notebook();let date=Date(timeIntervalSince1970:0)
+    for _ in 0..<Brain.router.dailyCap{expect(db.reserve(.router,now:date),"count")}
+    expect(!db.reserve(.router,now:date),"quota")
+    expect(db.reserve(.router,now:date.addingTimeInterval(86400)),"reset")
+    let hidden=AgentCore.context("Swift",history:[],memory:[a],useMemory:false,sources:[],file:nil)
+    expect(!hidden.last!.values.joined().contains(a.text),"memory consent")
+    let shown=AgentCore.context("Swift",history:[],memory:[a],useMemory:true,sources:[],file:nil)
+    expect(shown.last!.values.joined().contains(a.text),"relevant opt-in context")
+    print("Passed calculator, memory retrieval/consent, free routing, local quota reset")
+ }
+}

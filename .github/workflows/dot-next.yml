@@ -1,0 +1,44 @@
+name: Free Thompson Dot standalone IPA
+on:
+  workflow_dispatch:
+  push:
+    branches: [dot-next]
+permissions:
+  contents: read
+jobs:
+  ipa:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test pure agent policy
+        working-directory: DotNext
+        run: |
+          swiftc AgentCore.swift AgentChecks.swift -o /tmp/ThompsonDotChecks
+          /tmp/ThompsonDotChecks
+      - name: Generate native project
+        working-directory: DotNext
+        run: |
+          command -v xcodegen || brew install xcodegen
+          xcodegen generate
+      - name: Compile iPhone
+        working-directory: DotNext
+        run: |
+          xcodebuild -project ThompsonDot.xcodeproj -scheme ThompsonDot -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath Build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" build
+      - name: Verify and package
+        run: |
+          set -euo pipefail
+          APP=DotNext/Build/Build/Products/Release-iphoneos/ThompsonDot.app
+          test "$( /usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Info.plist")" = uk.thompson.dot.next
+          test -f "$APP/ThompsonDot"
+          lipo -archs "$APP/ThompsonDot" | grep arm64
+          mkdir -p Out/Payload
+          cp -R "$APP" Out/Payload/
+          (cd Out && zip -qr ThompsonDot-1.0-unsigned.ipa Payload)
+          unzip -t Out/ThompsonDot-1.0-unsigned.ipa
+          shasum -a 256 Out/ThompsonDot-1.0-unsigned.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ThompsonDot-1.0-unsigned
+          path: Out/ThompsonDot-1.0-unsigned.ipa
+          retention-days: 14

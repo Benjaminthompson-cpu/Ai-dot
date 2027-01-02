@@ -1,0 +1,13 @@
+# Thompson Dot 1.0 — independent iPhone agent
+Separate bundle ID `uk.thompson.dot.next`; existing Dot/Thompson OS unchanged. Build is unsigned, intended for the user's existing FlekDeck signing method. No external hosting or paid subscription. Public repository contains code only; no credentials or personal data.
+
+## Setup
+Install unsigned IPA using your existing FlekDeck. Open Settings: get a genuinely free API key from Groq and/or OpenRouter, save locally in Keychain, confirm a free-only account (do not enable billing), then allow cloud chat. GPT-OSS 120B on Groq and fixed OpenRouter free route (max pricing zero) are the only providers. No paid fallback; local quota caps of 75 and 45 requests/day, 130k estimated tokens/provider/day, may be stricter than provider quotas. If quota is reached, wait until reset or use the other configured free provider. Provider availability/credentials and actual costs/account settings must be verified by user. No charges intended; do not add payment details.
+
+## Features
+- Multi-turn chat, local searchable memory/reference notebook, explicit relevant-memory context consent, save answers, public Wikipedia reference search with source cards and optional cloud synthesis. No general web crawler or background training.
+- Local arithmetic, notes, to-do list, explicit notification scheduling, source text/Markdown/code import and sharing. No arbitrary shell or code execution, financial transactions, external messaging or guaranteed autonomous actions.
+- On-device Speech framework input only, opt-in 20-second foreground mic session, optional Hey Dot phrase while armed; native speech output. Does not listen while app is closed.
+- Local notebook encrypted by iOS Data Protection, excluded from backup; keys are device-only Keychain. Recent history goes to configured free providers when you send a cloud request; opt-in matching memories and attached file excerpt are sent only when explicitly enabled/attached. Research query goes to public Wikipedia API. Cloud providers' own privacy/data terms apply.
+
+CI tests arithmetic, bounded free-only policy, quota reset, selective memory and native IPA compilation. No physical iPhone testing, provider-key validation or always-on background agent claims.
